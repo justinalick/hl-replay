@@ -1333,7 +1333,7 @@ fn may_overlap(path: &Path, from: u64) -> io::Result<bool> {
     file.seek(io::SeekFrom::End(-1))?;
     let mut end = [0];
     file.read_exact(&mut end)?;
-    Ok(end != [b'\n'] || last_complete_block(path)?.is_none_or(|last| last >= from))
+    Ok(end[0] != b'\n' || last_complete_block(path)?.is_none_or(|last| last >= from))
 }
 
 /// Whether the node may still append to this file (it is not compressed).
