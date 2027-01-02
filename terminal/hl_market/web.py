@@ -1,8 +1,10 @@
 """Loopback-only tape viewer. No remote resources or writes."""
 
 import json
+import os
 import threading
 from contextlib import closing
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -19,9 +21,30 @@ ASSETS = {
 }
 
 
+def same_tape(method):
+    """Don't mix a viewer's cursor and alerts with a new tape at the same path."""
+    @wraps(method)
+    def checked(self, *args, **kwargs):
+        def verify():
+            try:
+                if os.path.samestat(self.identity, Path(self.path).stat()):
+                    return
+            except FileNotFoundError:
+                pass
+            raise ValueError("tape changed, restart the viewer")
+
+        verify()
+        result = method(self, *args, **kwargs)
+        verify()
+        return result
+
+    return checked
+
+
 class Tape:
     def __init__(self, path, rules=DEFAULT, clock="auto", suppress_catchup=False):
         self.path = path
+        self.identity = Path(path).stat()
         self.clock = clock
         self.engine = Scanner(rules, clock, suppress_catchup)
         self.alerts = []
@@ -35,6 +58,7 @@ class Tape:
         if not self.coins:
             raise ValueError("start recording first")
 
+    @same_tape
     def data(self, coin, after):
         if coin not in self.coins:
             raise ValueError("unknown coin")
@@ -56,6 +80,7 @@ class Tape:
                     after = row[0] - 1
             return {"events": read(db, after, coin=coin, limit=4000), "alerts": alerts}
 
+    @same_tape
     def api(self, path, q):
         if path == "/analysis":
             from .observatory import panel

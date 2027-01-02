@@ -1,6 +1,7 @@
 """Historical playback with bounded browser memory and scanner pre-roll."""
 
 from contextlib import closing
+from pathlib import Path
 
 from . import scanner, web
 from .store import open_db, read
@@ -21,6 +22,7 @@ class Replay:
         suppress_catchup=False,
     ):
         self.path = path
+        self.identity = Path(path).stat()
         self.clock = clock
         self.suppress_catchup = suppress_catchup
         self.rules = scanner.ruleset(rules)
@@ -52,6 +54,7 @@ class Replay:
             self.initial = coin or self.coins[0]
             self.at = at
 
+    @web.same_tape
     def api(self, path, q):
         if path == "/analysis":
             from .observatory import panel
