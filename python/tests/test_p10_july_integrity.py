@@ -32,3 +32,24 @@ def test_replay_checks_cached_hour(tmp_path, server, change):  # noqa: F811
             run()
     else:
         assert run() == [1]
+
+
+def test_replacement_after_hash(tmp_path, server, monkeypatch):  # noqa: F811
+    dest = tmp_path / "hours"
+    paths = data.fetch_july_2026("BTC", START, dest=dest, base_url=server.base)
+    digest = data._sha256
+
+    def replace(path):
+        result = digest(path)
+        if Path(path) == Path(paths[-1]):
+            first = Path(paths[0])
+            raw = bytearray(first.read_bytes())
+            raw[4] ^= 1
+            other = first.with_suffix(".new")
+            other.write_bytes(raw)
+            other.replace(first)
+        return result
+
+    monkeypatch.setattr(data, "_sha256", replace)
+    with pytest.raises(data.FetchError, match="changed"):
+        list(data.july_2026_stretches("BTC", START, 1, dest=dest))

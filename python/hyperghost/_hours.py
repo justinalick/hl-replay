@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 
 import hyperghost
 
@@ -20,6 +21,19 @@ MAX_SEAM_BLOCKS = 10
 
 def _name(t):
     return f"{t:%Y-%m-%dT%H:%MZ}"
+
+
+def _versions(paths):
+    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                 for s in map(os.stat, paths))
+
+
+def _check_read(hours):
+    from . import data
+
+    for hour in hours:
+        if _versions(hour["paths"]) != hour["versions"]:
+            raise data.FetchError(f"July files changed while reading {hour['hour']}, retry with stable inputs")
 
 
 class Stretch:
@@ -61,6 +75,8 @@ class Stretch:
                 self.ended = f"{_name(self._all[self._i][0]['hour'])} does not continue the hour before it: {e}"
                 self.done = True
                 return
+            finally:
+                _check_read(self._all[self._i])
 
 
 def start_ns(stretch) -> int:
@@ -88,6 +104,7 @@ class Stretches:
         group, why = [], None
         for x in [*self._hours, None]:
             if x is not None and x["paths"]:
+                x = dict(x, versions=_versions(x["paths"]))
                 for kind, path in zip(_july2026._KINDS, x["paths"]):
                     if data._sha256(path) != x["manifest"][kind].get("sha256"):
                         raise data.FetchError(f"{path}: SHA-256 differs from the July manifest, fetch this hour again")
@@ -115,6 +132,9 @@ class Stretches:
             else:
                 windows.append([x])
         native = OxfordHours([[x["paths"] for x in w] for w in windows], self.market)
+        # Construction reads the edges of every window. Each load later
+        # reopens the current window, including when continuing a stretch.
+        _check_read(hours)
         i = 0
         while i < len(windows):
             count = native.reach(i)
@@ -127,6 +147,8 @@ class Stretches:
                     break
                 except RuntimeError as e:
                     error = e
+                finally:
+                    _check_read(windows[i])
             if session is None:
                 self.left_out += [{"hour": _name(x["hour"]), "reason": f"it fails its checks: {error}"}
                                   for x in windows[i]]
