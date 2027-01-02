@@ -165,6 +165,10 @@
 
 ### Breaking
 
+- Own-order and holdout studies now assign historical taker payments by block height. A later block with the same timestamp can no longer change whether a GTC twin crossed on arrival. Rebuild the Python extension. Rust callers with node data can use the new height-aware entry points. Existing time-only APIs still group tied timestamps.
+- Replacing the historical maker rate table now updates resting simulated orders for future arrivals. Each order keeps its own fee rate. This can change fills after resuming a window.
+- Fill visibility now tracks priority changes after partial fills and drops an old queue position when a canceled ID returns. This can change visibility counts for custom replays. If visible lots across reused IDs exceed the supported integer range, the diagnostic now returns a capacity error.
+
 - Rebuild the Python extension for node replay. Paid taker priority now follows block height when timestamps tie. Feeds and outside simulations carry the receipt time of a quiet final block across windows. Overlapping node windows now report overlap explicitly.
 - Multi-market replay retains timestamp ordering after a heightless block even when reconstructed from its component replays.
 - Join July windows from the same verified stretch in one iteration. Independent iterations can reuse local window numbers across a gap. A single standalone Oxford recording is still valid for a feed. Early blocks still report under the first requested day, but funding and delay calculations use their actual times.
