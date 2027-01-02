@@ -141,10 +141,19 @@ def _replay_value(count, places):
 
 
 class Replay:
-    """Adapter for hyperghost.NodeReplay.simulate. Inject the historical clock."""
+    """Adapter for hyperghost.NodeReplay.simulate. Inject the historical clock.
 
-    def __init__(self, policy, observe, decimals):
+    On two-sided books, observe(ctx) consumes ctx.fills and supplies the
+    frame and account state. No decision runs when either quote is missing.
+    If a fill arrives on such a block, replay stops unless you pass
+    Replay(policy, observe, decimals, on_unquoted_fills=account.update).
+    That hook receives the original Context once for that block. Update
+    the same account used by observe, since later contexts omit those fills.
+    """
+
+    def __init__(self, policy, observe, decimals, *, on_unquoted_fills=None):
         self.policy, self.observe, self.decimals = policy, observe, decimals
+        self.on_unquoted_fills = on_unquoted_fills
         self.ids, self.trace = {}, []
 
     def on_start(self, ctx):
@@ -153,6 +162,10 @@ class Replay:
 
     def on_block(self, ctx):
         if not ctx.best_bid or not ctx.best_ask:
+            if getattr(ctx, "fills", ()):
+                if self.on_unquoted_fills is None:
+                    raise ValueError("replay fills require on_unquoted_fills")
+                self.on_unquoted_fills(ctx)
             return
         frame, state = self.observe(ctx)
         # Quiet heights may have no callback. Active heights must advance
