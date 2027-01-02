@@ -418,6 +418,11 @@ def _archive_paths(d, blocks=None):
     """The manifest and NodeReplay paths of an archive window: the intervals
     that are on disk (a ``blocks=`` fetch holds only some) and, with
     ``blocks``, only those overlapping it. They must be consecutive."""
+    if blocks is not None and (
+        not isinstance(blocks, (list, tuple)) or len(blocks) != 2
+        or any(type(h) is not int for h in blocks) or not 1 <= blocks[0] <= blocks[1] < 2**64
+    ):
+        raise ValueError("blocks must be two positive integer heights in ascending order")
     d = Path(d)
     if not (d / "manifest.json").is_file():
         raise FileNotFoundError(
