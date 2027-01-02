@@ -45,7 +45,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 use crate::replay::{Observer, Replay, ReplayError};
-use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_open, outbid_tail};
+use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_open, outbid_tail_by};
 
 /// Priority rate units: the `p` of a grouping is this many per 1.
 pub const RATE_DENOM: u64 = 100_000_000;
@@ -728,7 +728,6 @@ pub struct Placements {
 
 struct Placed<'r> {
     rates: &'r AloRates,
-    by_oid: FxHashMap<u64, u64>,
     /// Block times of the adds of the last 400 ms, oldest first, and by oid.
     young: VecDeque<(u64, u64)>,
     added: FxHashMap<u64, u64>,
@@ -762,7 +761,7 @@ impl Observer for Placed<'_> {
                 // Each comparison only needs the tail up to its first blocker.
                 let from_back = || book.iter_level_orders_rev(e.side, e.px).map(|(oid, _)| oid);
                 let place = |young: &dyn Fn(u64) -> bool| {
-                    outbid_tail(from_back(), o.rate, young, &self.by_oid)
+                    outbid_tail_by(from_back(), o.rate, young, |oid| self.rates.rate(oid))
                 };
                 let is_young = |x: u64| {
                     let placed = self.added.get(&x);
@@ -773,9 +772,9 @@ impl Observer for Placed<'_> {
                 let node = insert_before
                     .and_then(|a| from_back().position(|x| x == a))
                     .map_or(0, |i| i + 1);
-                let too_old = from_back().next().is_some_and(|x| {
-                    !is_young(x) && self.by_oid.get(&x).copied().unwrap_or(0) < o.rate
-                });
+                let too_old = from_back()
+                    .next()
+                    .is_some_and(|x| !is_young(x) && self.rates.rate(x).unwrap_or(0) < o.rate);
                 let n = &mut self.out;
                 n.paid += 1;
                 n.jumped += u64::from(node > 0);
@@ -808,7 +807,6 @@ pub fn check_placements(
     replay.check_failure()?;
     let mut c = Placed {
         rates,
-        by_oid: rates.rate_map(),
         young: VecDeque::new(),
         added: FxHashMap::default(),
         first_ts_ns: None,

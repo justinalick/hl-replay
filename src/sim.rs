@@ -184,8 +184,18 @@ pub(crate) fn outbid_tail(
     young: impl Fn(u64) -> bool,
     rates: &FxHashMap<u64, u64>,
 ) -> usize {
+    outbid_tail_by(from_back, own, young, |oid| rates.get(&oid).copied())
+}
+
+// Placement audits can consult the original replica records directly.
+pub(crate) fn outbid_tail_by(
+    from_back: impl Iterator<Item = u64>,
+    own: u64,
+    young: impl Fn(u64) -> bool,
+    rate: impl Fn(u64) -> Option<u64>,
+) -> usize {
     from_back
-        .take_while(|&o| young(o) && rates.get(&o).copied().unwrap_or(0) < own)
+        .take_while(|&o| young(o) && rate(o).unwrap_or(0) < own)
         .count()
 }
 
