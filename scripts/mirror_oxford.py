@@ -271,7 +271,15 @@ def mirror_xz(key, days, out, pool, total):
         fetch(archive, [(local, 0, total)], pool)
     log(f"{key}: extracting the chosen days")
     saved = {}
-    with open(local, "rb") as src:
+    try:
+        source = open(local, "rb")
+    except FileNotFoundError:
+        # A peer can finish and remove our shared download before we open it.
+        if complete(key, days, out):
+            return
+        fetch(archive, [(local, 0, total)], pool)
+        source = open(local, "rb")
+    with source as src:
         chunks = xz_chunks(src)
         buf = bytearray()
 
@@ -322,7 +330,7 @@ def mirror_xz(key, days, out, pool, total):
             else:
                 take(padded)
     finish(key, archive, days, saved, out)
-    local.unlink()
+    local.unlink(missing_ok=True)
 
 
 def xz_chunks(src):
