@@ -114,7 +114,11 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let mut report = json!({
         "note": "bad_fill_score ranks fills and is not a probability; ranking is the chance that a bad fill scores above a good one, 0.5 is guessing",
         "coin": coin,
+        "sz_decimals": data.scale.sz_decimals,
+        "seed_height": checkpoints[0].height,
         "verified_to": info.verified_to,
+        "checkpoints_checked": info.checkpoints_checked,
+        "checkpoints_beyond_data": info.checkpoints_beyond_data,
         "orders": rows.placed.len(),
         "order_types_guessed": info.adds_tif_guessed,
         "fills": rows.hits.len(),
