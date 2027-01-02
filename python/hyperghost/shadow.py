@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from bisect import bisect_right
 from itertools import chain
+from operator import index
 from time import time_ns
 
 
@@ -17,8 +19,13 @@ class Journal:
     ):
         if not live.health()["serving"] or not live.head():
             raise ValueError("unverified session")
+        if isinstance(depth, bool):
+            raise TypeError("depth must be an integer")
+        depth = index(depth)
         if depth <= 0:
             raise ValueError("positive depth required")
+        if depth > 2 * sys.maxsize + 1:
+            raise OverflowError("depth exceeds the native unsigned integer range")
         self.intent = {
             "coin": coin,
             "side": side,
@@ -27,6 +34,9 @@ class Journal:
             "latency": latency,
             "tif": tif,
         }
+        # A probe left behind by a failed capture can consume shared fills.
+        # Check the journal inputs before creating the file or placing it.
+        json.dumps(self.intent, allow_nan=False)
         self.depth = depth
         self.delta = delta
         self.offsets = (0, 0)
