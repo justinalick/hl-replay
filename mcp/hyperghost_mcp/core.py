@@ -164,8 +164,6 @@ class Store:
             # The library reconciles on load; a failure means unverified data,
             # and nothing is served from it.
             raise Refused(f"refused: {base.name} did not reconcile, so nothing from it is served ({e})") from None
-        if self._version(paths) != version:
-            raise Refused("window files changed during reconciliation, retry with stable inputs")
         wid = base.name.lower()
         if not wid.startswith(coin.lower() + "_"):
             wid = f"{wid}-{coin.lower()}"
@@ -176,6 +174,8 @@ class Store:
             suffix += 1
         w = Window(wid, coin, base.name, replay, replay.report)
         result = self.summary(w)
+        if self._version(paths) != version:
+            raise Refused("window files changed during reconciliation, retry with stable inputs")
         self._windows[wid] = w
         self._issued.add(wid)
         self._by_stem[key] = version, wid
