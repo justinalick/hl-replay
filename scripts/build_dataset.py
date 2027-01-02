@@ -197,9 +197,13 @@ def lines(rec, stream, lo, hi):
                 stamps.extend(stamp)
                 last = b
                 yield d
+            if p.wait() != 0:
+                raise SystemExit(f"{f.name}: zstd decompression failed")
         finally:
-            p.kill()
-            p.wait()
+            p.stdout.close()
+            if p.poll() is None:
+                p.kill()
+                p.wait()
     if last != hi:
         raise SystemExit(f"{stream}: the recording stops at block {last}, before {hi}")
 
