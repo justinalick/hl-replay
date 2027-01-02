@@ -496,15 +496,37 @@ fn a_fast_catch_up_is_verified_on_the_way() {
 /// no stall is reported for it once the other resumes.
 #[test]
 fn a_stream_held_back_by_another_is_not_called_stalled() {
+    check_read_ahead_stall(false);
+}
+
+#[test]
+fn delayed_startup_stall_is_separate_from_read_ahead() {
+    check_read_ahead_stall(true);
+}
+
+fn check_read_ahead_stall(delay_seed: bool) {
     let n = Node::new();
-    n.file_seed();
+    if !delay_seed {
+        n.file_seed();
+    }
     n.write_both("16", SEED + 1, SEED + 100);
     let mut cfg = n.cfg();
     cfg.max_read_ahead = 1 << 20;
     cfg.stall = Duration::from_secs(1);
     let mut live = Live::open(cfg).unwrap();
     let mut notes = Vec::new();
+    if delay_seed {
+        // Force a real startup stall before the measured writer burst,
+        // independent of how long loading the fixture takes on this host.
+        poll_until(&mut live, &mut notes, |_, notes| {
+            notes.iter().any(|n| matches!(n, Note::Stall { .. }))
+        });
+        n.file_seed();
+    }
     poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    // Before seeding both streams were idle. Only the following burst
+    // exercises read-ahead while the fills stream is held back.
+    notes.clear();
     n.write("raw_book_diffs", "16", SEED + 101, SEED + 2_000);
     let began = Instant::now();
     while began.elapsed() < Duration::from_millis(1_500) {
