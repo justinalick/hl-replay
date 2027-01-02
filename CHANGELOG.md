@@ -165,6 +165,11 @@
 
 ### Breaking
 
+- Live strategy replay rejects changes of market, instrument revision or feed epoch during a run. Receipt time and the verified checkpoint cannot go backward. Start a new replay after a reset. If fills arrive while either quote is missing, supply the keyword argument `on_unquoted_fills` to `Replay` to update the account from that block's context. Without it, replay stops before a decision can use stale inventory.
+- Shadow checks keep elapsed quote age across clock corrections. An expired quote can now stop a rehearsal even if the latest wall-clock sample alone would accept it. A superseded writer leaves an explicitly reseeded reader intact.
+- Directory discovery skips `.tmp` node hours and checkpoints until publication. Explicit paths still work. Live startup checks the preceding nonempty hour for overlapping blocks. A conflict can prevent serving. A compressed predecessor adds verification and decoding time.
+- The standalone Oxford fixture extractor checks tar checksums and full member names. It refuses incomplete trade ranges, excess header bytes and incomplete gzip trailers when the full entry was read. A window that ends earlier can still stop without downloading the rest.
+
 - Maker markouts and order lifetimes keep partial fills on the displayed size grid. Proportional holdout reports count matched and unmatched lots once per order.
 - Quality reports reject backward book timestamps. Equal timestamps remain valid. Negative, infinite and Boolean quotes no longer count as valid coverage. Wide floating quotes preserve their spread without overflowing during time weighting.
 - Oxford fixture windows include conditional orders only when they enter the book and check coverage against the final entry time. The direct extractor accepts concatenated XZ streams. Node archive downloads require an integer perpetual size scale from zero through six before replacing cached files.
