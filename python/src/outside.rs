@@ -14,12 +14,15 @@ use super::{Session, err};
 /// and, when `diffs` names the node files they came from, the node's write
 /// time of each. Write times never go back: a block is seen no earlier
 /// than the one before it. `None` when the lines carry no write time.
+/// With `include_end`, append the verified checkpoint's receipt to the
+/// writes only. This includes quiet blocks after the last coin event.
 #[pyfunction]
-#[pyo3(signature = (session, diffs = None))]
+#[pyo3(signature = (session, diffs = None, *, include_end = false))]
 pub(super) fn block_clock(
     py: Python<'_>,
     session: PyRef<'_, Session>,
     diffs: Option<Vec<PathBuf>>,
+    include_end: bool,
 ) -> PyResult<(Vec<u64>, Option<Vec<u64>>)> {
     let s: &Session = &session;
     py.detach(|| {
@@ -52,6 +55,9 @@ pub(super) fn block_clock(
         .chain_clock(Some(Basis::NodeWrite));
         if clock.basis() != Basis::NodeWrite {
             return Ok((stamps, None));
+        }
+        if include_end {
+            heights.push(s.node_bounds.map(|(_, end)| end));
         }
         let mut last = 0;
         let written = heights

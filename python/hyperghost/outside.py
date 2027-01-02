@@ -63,13 +63,32 @@ def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
         delay = _ns(block_seen, "block_seen")
         stamps, _ = _block_clock(replay._session, None)
         return stamps, [t + delay for t in stamps]
+    stamps, seen, _ = _node_clock(replay, include_end=False)
+    return stamps, seen
+
+
+def _window_clock(replay, block_seen, segmented):
+    """Return visible receipts and a separate holdback for the next file."""
+    if segmented and block_seen == "node" and getattr(replay, "_diffs", None) is not None:
+        return _node_clock(replay, include_end=True)
+    stamps, seen = _clock(replay, block_seen)
+    return stamps, seen, 0
+
+
+def _node_clock(replay, *, include_end):
     hint = "give the delay after the block's stamp in ms instead, such as block_seen=245"
     diffs = getattr(replay, "_diffs", None)
     if diffs is None:
         raise ValueError(f"this data does not say when a node had each block: {hint}")
-    stamps, written = _block_clock(replay._session, diffs)
+    if include_end:
+        stamps, written = _block_clock(replay._session, diffs, include_end=True)
+    else:
+        stamps, written = _block_clock(replay._session, diffs)
     if written is None:
         raise ValueError(f"the diffs carry no node write time (local_time): {hint}")
+    # A quiet tail must hold back later windows without adding any
+    # quote, decision, or sample to this window's write lag.
+    end_seen = written.pop() if include_end else 0
     lag = sorted(w - t for w, t in zip(written, stamps))
     if lag and lag[len(lag) // 2] > _BEHIND_NS:
         raise ValueError(
@@ -79,7 +98,7 @@ def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
         raise ValueError(
             f"the node wrote its median block {-lag[len(lag) // 2] / _MS:.1f} ms before the block's stamp: "
             f"the two clocks disagree, so its write times do not say when you would have seen a block; {hint}")
-    return stamps, written
+    return stamps, written, end_seen
 
 
 class Feed:
@@ -175,7 +194,8 @@ class Feed:
         market = None
         end = None
         last_stamp = last_seen = 0
-        windows = [replay] if hasattr(replay, "simulate") else replay
+        segmented = not hasattr(replay, "simulate")
+        windows = replay if segmented else [replay]
         for i, r in enumerate(windows):
             if i and r._coin != market:
                 raise ValueError(f"a replay feed must cover one market: {market} then {r._coin}")
@@ -185,10 +205,11 @@ class Feed:
             if i and seed != end:
                 raise ValueError("a replay feed needs consecutive windows meeting at a common checkpoint")
             end = stop
-            stamps, seen = _clock(r, block_seen)
+            stamps, seen, tail = _window_clock(r, block_seen, segmented)
             # A quiet window still connects the surrounding checkpoints,
             # but there is no book change to publish as a quote.
             if not stamps:
+                last_seen = max(last_seen, tail)
                 continue
             if stamps[0] < last_stamp:
                 raise ValueError("a replay feed needs consecutive windows in block time order")
@@ -197,7 +218,7 @@ class Feed:
             # on receipt can expose a later block before its predecessor.
             if seen[0] < last_seen:
                 seen = [max(t, last_seen) for t in seen]
-            last_stamp, last_seen = stamps[-1], max(stamps[-1], seen[-1])
+            last_stamp, last_seen = stamps[-1], max(stamps[-1], seen[-1], tail)
             top = r.top_of_book()
             frames.append(pl.DataFrame({
                 "exch_ns": stamps, "recv_ns": seen,
@@ -333,10 +354,12 @@ class _Run(hyperghost.Strategy):
         self.live: Context | None = None
         self.owner = threading.get_ident()
         self.moved = 0
+        self._tail_seen = 0
 
-    def add_window(self, replay) -> None:
-        stamps, seen = _clock(replay, self.block_seen)
-        floor = self.seen[-1] if self.seen else 0
+    def add_window(self, replay, *, segmented=False) -> None:
+        stamps, seen, tail = _window_clock(replay, self.block_seen, segmented)
+        floor = max(self._tail_seen, self.seen[-1] if self.seen else 0)
+        self._tail_seen = max(self._tail_seen, tail)
         prices = []
         for i, s in enumerate(seen):
             # A node whose clock is behind the chain's writes a block before
@@ -549,7 +572,7 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
     elif isinstance(replay, Iterable):
         def windows():
             for r in replay:
-                run.add_window(r)
+                run.add_window(r, segmented=True)
                 yield r
 
         sim = hyperghost.simulate_segments(windows(), run, **options)
