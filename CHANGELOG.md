@@ -242,7 +242,7 @@
 
 ### Fixed
 
-- Node downloads retain checkpoint heights for replay, validate the full manifest before caching it and reject fractional and boolean block bounds. The dataset builder requires diffs and fills, checks for conflicting restart copies even in later hours and reports decoder failures. It now reads the full recording for those checks.
+- Node downloads add `heights` to replay paths. Slice them alongside `checkpoints` when selecting a subset. Downloads validate the full manifest before caching it and reject floating-point and boolean block bounds. The dataset builder requires diffs and fills, checks for conflicting restart copies even in later hours and reports decoder failures. It now decompresses all supplied hours and hashes selected blocks. Supply only the relevant hours as complete zstd files. A final partial JSON line after the window is allowed.
 - July short downloads check the same confirmation row whichever way XZ chunks arrive. The index builder handles split timestamps and retries short declared ranges and HTTP date delays. Oxford downloads finish checking fully read XZ archives with a known length. The mirror reuses repeated day selections and handles a peer removing a shared download.
 
 - A second run after a replay error reports the original failure. Priority reports and empty clips cannot use a partially applied block. Missing toxicity horizons return no estimate. The live ledger checks for a revised account report even if a credit arrives during reconciliation. Terminal commands preserve JSON rule thresholds and cooldowns. July progress rows use LF while readers retain existing complete CRLF rows.
