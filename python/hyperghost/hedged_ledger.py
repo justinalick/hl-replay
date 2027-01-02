@@ -4,7 +4,21 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import MAX_PREC, Decimal, Inexact, Rounded, getcontext
+
+
+def _arithmetic():
+    # All ledger operations are finite sums, differences or products. Avoid
+    # silently rounding a posting or valuation, but keep explicit precision
+    # traps so callers can reject and retry an inexact posting. Use a private
+    # context so price callbacks still run at the caller's precision.
+    context = getcontext()
+    if context.traps[Inexact] or context.traps[Rounded]:
+        return context
+    exact = context.copy()
+    exact.clamp = 0
+    exact.prec = MAX_PREC
+    return exact
 
 
 def _d(value):
@@ -63,17 +77,18 @@ class Ledger:
             raise ValueError("closed accounting period")
         # Resolve keys and decimal arithmetic for every leg before publishing
         # any of them. A failed posting can then be retried under the same key.
+        add = _arithmetic().add
         cash = {}
         inventory = {}
         for account, category, value in entries:
             item = account, category
             if item not in cash:
                 cash[item] = self.cash.get(account, {}).get(category, Decimal(0))
-            cash[item] += value
+            cash[item] = add(cash[item], value)
         for instrument, size in positions:
             if instrument not in inventory:
                 inventory[instrument] = self.positions.get(instrument, Decimal(0))
-            inventory[instrument] += size
+            inventory[instrument] = add(inventory[instrument], size)
         for (account, category), balance in cash.items():
             self.cash[account][category] = balance
         self.positions.update(inventory)
@@ -89,13 +104,14 @@ class Ledger:
         if not qty or not all((venue, ccy, market)):
             raise ValueError("invalid trade")
         account = venue, ccy
+        math = _arithmetic()
         return self._post(
             key,
             ns,
             (
-                (account, "trading", -qty * _price(price)),
-                (account, "fees", -_d(fee)),
-                (account, "priority", -_d(priority)),
+                (account, "trading", math.multiply(math.minus(qty), _price(price))),
+                (account, "fees", math.minus(_d(fee))),
+                (account, "priority", math.minus(_d(priority))),
             ),
             ((instrument, qty),),
         )
@@ -120,7 +136,7 @@ class Ledger:
             key,
             ns,
             (
-                ((source, ccy), "transfer", -amount),
+                ((source, ccy), "transfer", _arithmetic().minus(amount)),
                 ((destination, ccy), "transfer", amount),
             ),
         )
@@ -132,7 +148,7 @@ class Ledger:
             key,
             ns,
             (
-                ((venue, sold), "conversion", -_price(paid)),
+                ((venue, sold), "conversion", _arithmetic().minus(_price(paid))),
                 ((venue, bought), "conversion", _price(received)),
             ),
         )
@@ -148,6 +164,7 @@ class Ledger:
             raise ValueError("snapshot chronology")
         accounts = {}
         missing = []
+        math = _arithmetic()
         total = Decimal(0)
         # Group once per snapshot, preserving insertion order within each
         # account. A tiny ledger needs no temporary buckets.
@@ -192,13 +209,14 @@ class Ledger:
                     missing.append(("mark", instrument))
                     inventory = None
                 elif inventory is not None:
-                    inventory += units * _price(px)
-            cash = sum(categories.values(), Decimal(0))
-            value = (
-                None if inventory is None or rate is None else (cash + inventory) * rate
-            )
-            if value is not None:
-                total += value
+                    inventory = math.add(inventory, math.multiply(units, _price(px)))
+            cash = Decimal(0)
+            for balance in categories.values():
+                cash = math.add(cash, balance)
+            value = None
+            if inventory is not None and rate is not None:
+                value = math.multiply(math.add(cash, inventory), rate)
+                total = math.add(total, value)
             accounts[account] = {
                 "components": dict(categories),
                 "cash": cash,
@@ -230,19 +248,20 @@ def from_simulation(sim, ccys, market, reporting, fx, *, primary="HL", end_ns):
         raise ValueError("end_ns precedes the last block receipt or hedge answer")
     ledger = Ledger(reporting, {})
     ledger.snapshot(0, {}, {})
+    math = _arithmetic()
     marks = {}
     for venue, pnl in [(primary, sim.pnl), *sim.hedge_pnl.items()]:
         name = (venue, ccys[venue], market)
-        priority = _d(pnl.get("alo_priority_fees", 0)) + _d(
-            pnl.get("taker_priority_fees", 0)
+        priority = math.add(
+            _d(pnl.get("alo_priority_fees", 0)), _d(pnl.get("taker_priority_fees", 0))
         )
         ledger._post(
             venue,
             end_ns,
             (
                 (name[:2], "trading", _d(pnl["cash"])),
-                (name[:2], "priority", -priority),
-                (name[:2], "fees", priority - _d(pnl["fees"])),
+                (name[:2], "priority", math.minus(priority)),
+                (name[:2], "fees", math.subtract(priority, _d(pnl["fees"]))),
             ),
             ((name, _d(pnl["position"])),),
         )
@@ -275,28 +294,37 @@ def summary(points):
     }
     if first.equity is None or last.equity is None:
         return result
+    math = _arithmetic()
     bridge = defaultdict(Decimal)
+
+    def accumulate(category, change, rate):
+        bridge[category] = math.add(bridge[category], math.multiply(change, rate))
+
     for key, end in last.accounts.items():
         start = first.accounts.get(key)
         if start:
-            bridge["fx"] += (start["cash"] + start["inventory"]) * (
-                end["fx"] - start["fx"]
+            accumulate(
+                "fx",
+                math.add(start["cash"], start["inventory"]),
+                math.subtract(end["fx"], start["fx"]),
             )
         before = start["components"] if start else {}
         for category, value in end["components"].items():
-            bridge[category] += (value - before.get(category, 0)) * end["fx"]
-        bridge["inventory"] += (
-            end["inventory"] - (start["inventory"] if start else 0)
-        ) * end["fx"]
+            accumulate(category, math.subtract(value, before.get(category, 0)), end["fx"])
+        accumulate(
+            "inventory",
+            math.subtract(end["inventory"], start["inventory"] if start else 0),
+            end["fx"],
+        )
     if first.accounts.keys() - last.accounts.keys():
         raise ValueError("account disappeared")
-    result.update(net=last.equity - first.equity, bridge=dict(bridge))
+    result.update(net=math.subtract(last.equity, first.equity), bridge=dict(bridge))
     if not result["unmarked"]:
         peak = first.equity
         worst = Decimal(0)
         for point in points:
             peak = max(peak, point.equity)
-            worst = max(worst, peak - point.equity)
+            worst = max(worst, math.subtract(peak, point.equity))
         result["drawdown"] = worst
     return result
 
