@@ -990,8 +990,18 @@ impl Tail {
         self.hashes.get(index).copied()
     }
 
-    fn line(&mut self, line: Vec<u8>, trouble: &mut Vec<Trouble>) {
-        let (b, h, written) = match head(&line) {
+    fn line(&mut self, mut line: Vec<u8>, trouble: &mut Vec<Trouble>) {
+        self.queue_line(&mut line, trouble);
+        // Skipped blocks and repeats do not enqueue their bytes. Retain
+        // one bounded buffer just as we do after applying a block.
+        if line.capacity() <= READ_CHUNK && line.capacity() > self.spare.capacity() {
+            line.clear();
+            self.spare = line;
+        }
+    }
+
+    fn queue_line(&mut self, line: &mut Vec<u8>, trouble: &mut Vec<Trouble>) {
+        let (b, h, written) = match head(line) {
             Ok(x) => x,
             Err(e) => {
                 trouble.push(Trouble::Malformed(
@@ -1051,7 +1061,7 @@ impl Tail {
         self.queued += line.len();
         self.out.push_back(Got {
             block: b,
-            line,
+            line: std::mem::take(line),
             written_ns: written,
             fresh: self.caught_up && self.growing,
         });
