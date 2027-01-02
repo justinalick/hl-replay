@@ -646,7 +646,7 @@ def _node_files(manifest, name):
     paths = {"manifest.json"}
     try:
         lo, hi = manifest["from_block"], manifest["to_block"]
-        if type(lo) is not int or type(hi) is not int or lo > hi:
+        if type(lo) is not int or type(hi) is not int or not 1 <= lo <= hi < 2**64:
             raise ValueError("invalid block bounds")
         for f in manifest["files"]:
             path = f["path"]
@@ -655,6 +655,10 @@ def _node_files(manifest, name):
             if path in paths:
                 raise ValueError(f"repeated or reserved path {path!r}")
             paths.add(path)
+            if type(f["bytes"]) is not int or f["bytes"] < 0:
+                raise ValueError(f"invalid byte count for {path}")
+            if not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]):
+                raise ValueError(f"invalid SHA-256 for {path}")
             stream = f["stream"]
             keys = ("height",) if stream == "checkpoint" else ("from", "to")
             if any(type(f[key]) is not int for key in keys):
