@@ -158,25 +158,32 @@ def hour_files(rec: Path, stream: str):
 def lines(rec, stream, lo, hi):
     """Yield parsed lines with lo < block_number <= hi, in order, once each."""
     last = lo
+    stamps = bytearray()
     for f in hour_files(rec, stream):
         p = subprocess.Popen(["zstd", "-dcq", str(f)], stdout=subprocess.PIPE)
         try:
             for raw in p.stdout:
                 d = json.loads(raw)
                 b = d["block_number"]
-                if b <= last:
+                if not lo < b <= hi:
                     continue
-                if b > hi:
-                    break
+                # Restart copies can have different local receipt times. Check even
+                # later hour files for rewinds without retaining whole event lists.
+                payload = json.dumps([d["block_time"], d["events"]], sort_keys=True, separators=(",", ":"))
+                stamp = hashlib.sha256(payload.encode()).digest()
+                if b <= last:
+                    offset = (b - lo - 1) * len(stamp)
+                    if stamps[offset:offset + len(stamp)] != stamp:
+                        raise SystemExit(f"{f.name}: conflicting {stream} copies of block {b}")
+                    continue
                 if b != last + 1:
                     raise SystemExit(f"{f.name}: block {b} follows {last}: a gap, not publishable")
+                stamps.extend(stamp)
                 last = b
                 yield d
         finally:
             p.kill()
             p.wait()
-        if last >= hi:
-            return
     if last != hi:
         raise SystemExit(f"{stream}: the recording stops at block {last}, before {hi}")
 
