@@ -363,3 +363,75 @@ fn a_cut_gz_hour_is_refused_before_any_block_of_it() {
         top.saturating_sub(SPLIT)
     );
 }
+
+/// A terminal or future checkpoint must not hide an archived suffix.
+/// Include an interior seed and a second hour to exercise both seek paths.
+#[test]
+fn archived_start_uses_the_newest_reachable_seed() {
+    use std::io::Write as _;
+    for (ext, seed, latest) in [
+        ("", 123_458, 123_460),
+        ("gz", 123_458, 123_490),
+        ("zst", 123_456, 123_460),
+        ("zst", 123_458, 123_459),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ck = root.join("ck");
+        fs::create_dir(&ck).unwrap();
+        for h in [123_456, seed, latest] {
+            fs::write(ck.join(format!("{h}.json")), r#"[["SOL",[[],[]]]]"#).unwrap();
+        }
+        for stream in ["fills", "raw_book_diffs"] {
+            let dir = root.join(format!("node_{stream}_by_block/hourly/20261201"));
+            fs::create_dir_all(&dir).unwrap();
+            for (hour, first) in [("1", 123_457), ("2", 123_459)] {
+                let mut data = Vec::new();
+                for b in first..=first + 1 {
+                    writeln!(
+                        data,
+                        r#"{{"block_number":{b},"block_time":"2026-12-01T00:00:00","events":[]}}"#
+                    )
+                    .unwrap();
+                }
+                let bytes = match ext {
+                    "gz" => {
+                        data.extend_from_slice(b" \r\n\n");
+                        let mut gz =
+                            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                        gz.write_all(&data).unwrap();
+                        gz.finish().unwrap()
+                    }
+                    "zst" => {
+                        data.pop();
+                        zst(&data, 2)
+                    }
+                    _ => data,
+                };
+                fs::write(dir.join(hour).with_extension(ext), bytes).unwrap();
+            }
+        }
+        let mut cfg = LiveConfig::new(root, ck, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        cfg.max_read_ahead = 1;
+        let mut live = Live::open(cfg).unwrap();
+        let start = Instant::now();
+        let mut heights = vec![];
+        while heights.last() != Some(&123_460) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{ext} {latest}: {heights:?}"
+            );
+            if let Some(block) = live.poll_block().unwrap().1 {
+                heights.push(block.height);
+            }
+            std::thread::yield_now();
+        }
+        let from = if latest < 123_460 { latest } else { seed };
+        assert_eq!(heights, (from + 1..=123_460).collect::<Vec<_>>());
+        for (_, counts) in live.stream_counts() {
+            assert_eq!(counts.received, 123_460 - from);
+            assert_eq!((counts.missing, counts.duplicates), (0, 0));
+        }
+    }
+}
