@@ -937,6 +937,7 @@ impl Tail {
                 }
             }
         }
+        self.read_state = ReadState::Budget;
         Ok(())
     }
 
@@ -1612,6 +1613,7 @@ struct PollHints {
 #[derive(PartialEq, Eq)]
 enum ReadState {
     Probe,
+    Budget,
     Drained,
 }
 
@@ -3281,6 +3283,10 @@ impl Live {
             self.stall_noted = None;
             return;
         };
+        // A large record can span the entire delivery budget before EOF.
+        if w.read_state == ReadState::Budget {
+            return;
+        }
         let others_ahead = self.tails.iter().any(|t| !t.out.is_empty());
         let block = self.head.map_or(0, |h| h.saturating_add(1));
         let waited = now.duration_since(w.last_line);
