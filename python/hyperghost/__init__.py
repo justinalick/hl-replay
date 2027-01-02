@@ -170,6 +170,13 @@ def _level_types(depth):
             for side in ("bid", "ask") for i in range(depth) for field in ("px", "sz")}
 
 
+def _live_hype_px(value):
+    # True becomes 1.0 and False clears an existing price in the native setter.
+    if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+        raise TypeError("hype_px must be numeric or None")
+    return value
+
+
 class Live:
     """A verified L4 book from a running node, kept up to date as the node
     writes its ``--batch-by-block`` files (see ``docs/live.md``).
@@ -235,7 +242,7 @@ class Live:
             keep_snapshots,
             None if replica_cmds is None else str(Path(replica_cmds).expanduser()),
             [] if replica_cmds is None else [assets[c] for c in markets],
-            hype_px,
+            _live_hype_px(hype_px),
             flow,
         )
 
@@ -379,7 +386,7 @@ class Live:
     def set_hype_px(self, px: float | None) -> None:
         """The price of HYPE in USDC, which turns the fees real takers paid
         into rates. None: unknown, so they rank ahead of a paying order."""
-        self._n.set_hype_px(px)
+        self._n.set_hype_px(_live_hype_px(px))
 
     def priority_error(self) -> str | None:
         """Why ``replica_cmds`` can no longer be read, if it can't."""
