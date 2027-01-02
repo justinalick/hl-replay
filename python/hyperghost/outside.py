@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import math
 import numbers
-import operator
 import threading
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -35,7 +34,6 @@ import hyperghost
 
 from ._hyperghost import block_clock as _block_clock
 from .delays import ACTIONS
-from .delays import split as _split_latency
 
 __all__ = ["Feed", "Hedge", "simulate"]
 
@@ -533,13 +531,13 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
     # The soonest block an order can land in: exact for a plain block count,
     # the shortest delay that can be drawn for Delays, and the next block if
     # takers pay for a head start.
-    latency, delays = _split_latency(options.get("latency", 1))
+    # Feed cutoffs and arrivals must share one reading of a sample
+    # stream or integer-like latency, even across replay windows.
+    latency, delays = hyperghost._simulation_delay(options.get("latency", 1))
+    if "latency" in options:
+        options["latency"] = latency if delays is None else delays
     if delays is not None:
         latency = min(delays.quantile(a, 0) for a in ACTIONS)
-    try:
-        latency = operator.index(latency)    # a NumPy integer is a block count too
-    except TypeError:
-        latency = 1                          # not a count: the simulator refuses it
     if options.get("taker_rate_bps"):
         latency = 1
     run = _Run(strategy, feeds, hedges, block_seen, _ns(order_ms, "order_ms"), max(latency, 1))
