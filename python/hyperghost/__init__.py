@@ -866,6 +866,14 @@ def _latency_options(blocks, delays, seed):
     }
 
 
+def _id_widths(replay):
+    # An order arriving late or removed early can widen the first
+    # chunk or the last snapshot. Scan the tape once per recording.
+    if not hasattr(replay, "_wide_ids"):
+        replay._wide_ids = getattr(replay._session, "_wide_event_ids", (False, False))
+    return replay._wide_ids
+
+
 class _Replay:
     """Shared by :class:`NodeReplay` and :class:`OxfordReplay`."""
 
@@ -992,11 +1000,7 @@ class _Replay:
             # Batches this long are built from bytes, and those of a long
             # recording repay an import of NumPy together, as one table does.
             _numpy(self._session.report().get("events", 0))
-        # A late order can widen the first chunk. Scan the native IDs
-        # once per recording and keep only the two flags.
-        if not hasattr(self, "_wide_ids"):
-            self._wide_ids = getattr(self._session, "_wide_event_ids", (False, False))
-        oid, ahead = self._wide_ids
+        oid, ahead = _id_widths(self)
         types = {
             "height": pl.UInt64, "size_before": pl.Float64,
             "size_after": pl.Float64, "remove_reason": pl.String,
@@ -1207,14 +1211,16 @@ class _Replay:
         """
         block = self._verified_height(block)
         cols, _height, _ts = self._session.book_at(block, time_ns)
-        # Empty seed books still need a typed key for joins with events.
+        # IDs present only in the seed and never touched remain in every
+        # snapshot. Let Polars infer their width if the tape is narrow.
+        wide, _ = _id_widths(self)
         if not cols["oid"]:
             return pl.DataFrame(schema={
                 "side": pl.String, "px": pl.Float64, "sz": pl.Float64,
-                "oid": pl.Int64, "level": pl.Int64, "place": pl.Int64,
+                "oid": pl.UInt64 if wide else pl.Int64, "level": pl.Int64, "place": pl.Int64,
                 "size_ahead": pl.Float64,
             })
-        return pl.DataFrame(cols)
+        return pl.DataFrame(cols, schema_overrides={"oid": pl.UInt64} if wide else None)
 
     def l2_at(self, depth: int = 10, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
         """The best ``depth`` price levels per side after the block:
