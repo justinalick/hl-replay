@@ -92,6 +92,10 @@ class _Quoter(hyperghost.Strategy):
         if (self.calls - 1) % self.requote:
             return
         bid, ask = self.quotes(ctx)
+        # Fills have been booked and quotes() has seen the current cut.
+        # Amortize pruning over closed orders, even with many still open.
+        if len(self.side_of) > 64 + 2 * len(ctx.open):
+            self.side_of = {oid: self.side_of[oid] for oid in ctx.open if oid in self.side_of}
         want = {"bid": bid, "ask": ask}
         have = {}
         for oid, (side, px, _left, _ahead) in ctx.resting.items():
