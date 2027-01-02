@@ -32,6 +32,7 @@ class Health:
         self.stop = stop
         self.frame = self.clock = None
         self.epoch = -1
+        self._expiry = None
 
     def fail(self, reason):
         self.frame = None
@@ -58,6 +59,12 @@ class Health:
             or frame.verified < prev.verified
         ):
             self.fail("gap")
+        if prev is None:
+            self._expiry = None
+        else:
+            # A new height resets silence. Its age can only improve
+            # by the actual advance of the exchange timestamp.
+            self._expiry += frame.exchange_ns - prev.exchange_ns
         self.epoch, self.frame = frame.epoch, frame
         return self.check(clock, ref)
 
@@ -96,11 +103,19 @@ class Health:
         self.clock = clock
         if not 0 <= clock.mono - clock.synced < self.sync_age:
             raise PermissionError("clock sync")
+        # Even at the earliest possible wall time, this exchange stamp
+        # must expire by this monotonic deadline. Later clock corrections
+        # cannot undo elapsed time within this generation.
+        youngest = clock.wall - clock.uncertainty - f.exchange_ns
+        deadline = clock.mono + self.age - youngest
+        if self._expiry is None or deadline < self._expiry:
+            self._expiry = deadline
         # A delayed check must not let wall time catch up to a frame
         # whose exchange timestamp was impossible at local receipt.
         elapsed = clock.mono - f.received_ns
         if (
             not 0 <= elapsed < self.silence
+            or clock.mono >= self._expiry
             or clock.wall + clock.uncertainty - f.exchange_ns >= self.age
             or f.exchange_ns > clock.wall + clock.uncertainty - elapsed
             or f.height - f.verified > self.max_blocks
