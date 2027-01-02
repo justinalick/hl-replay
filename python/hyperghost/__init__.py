@@ -374,6 +374,7 @@ class Live:
         ``rate_bps`` is what it pays for priority, as in ``simulate``: on
         its resting notional for ``"alo"`` (needs ``replica_cmds``), on
         what it fills for ``"ioc"``; ``"gtc"`` can't pay."""
+        latency = _simulation_integer("latency", latency)
         return self._n.place(coin, side, px, sz, latency, tif, _rate_units("rate_bps", rate_bps))
 
     def set_hype_px(self, px: float | None) -> None:
@@ -846,7 +847,7 @@ def read_replica(paths: str | PathLike | list[str | PathLike], assets: int | lis
 
 
 def _simulation_integer(name, value):
-    if isinstance(value, bool):
+    if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
         raise TypeError(f"{name} must be an integer, not bool")
     return index(value)
 
