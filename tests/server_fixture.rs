@@ -483,10 +483,16 @@ fn expired_handshake_releases_its_place_before_accept() {
     })
     .unwrap();
     let addr = server.local_addr().unwrap();
+    // A connection can take a moment to reach the listener after `connect`
+    // returns, so wait for it: both must be there when `service` looks.
     let _first = std::net::TcpStream::connect(addr).unwrap();
-    assert!(server.service(&live, &[]));
-    std::thread::sleep(Duration::from_millis(50));
+    let until = Instant::now() + Duration::from_secs(10);
+    while !server.service(&live, &[]) {
+        assert!(Instant::now() < until, "first connection never arrived");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let _next = std::net::TcpStream::connect(addr).unwrap();
+    std::thread::sleep(Duration::from_millis(250));
     assert!(server.service(&live, &[]));
     assert_eq!(server.counts().refused, 0);
 }
