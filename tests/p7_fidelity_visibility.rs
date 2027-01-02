@@ -95,3 +95,29 @@ fn a_jump_after_a_partial_fill_only_stays_ahead_until_it_leaves() {
     assert_eq!(visible(6), 0);
     assert_eq!(visible(7), 2);
 }
+
+#[test]
+fn malformed_second_fill_returns_the_book_error() {
+    let mut input = sweep(Side::Bid, 1, 11);
+    input.truncate(1);
+    input[0].kind = EventKind::Add {
+        sz: Sz(u64::MAX),
+        insert_before: None,
+    };
+    for after in [1, 0] {
+        input.push(Event {
+            seq: input.len() as u64,
+            kind: EventKind::Fill {
+                before: Sz(u64::MAX),
+                after: Sz(after),
+            },
+            class: Class::Taker,
+            ..input[0]
+        });
+    }
+    let result = fidelity::visible_fills(&Book::default(), &input, &[1]);
+    assert!(matches!(
+        result,
+        Err(hyperghost::book::BookError::BadFill { .. })
+    ));
+}

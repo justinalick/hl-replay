@@ -701,12 +701,29 @@ pub fn visible_fills(
     while let Some(b) = next_block(events, at, index) {
         pending.clear();
         for e in &events[b.start..b.end] {
+            // Appending an ordinary maker or reducing a size cannot
+            // move an order ahead of a pending fill or reveal a trace.
+            if matches!(e.kind, EventKind::Resize { .. })
+                || (e.class != Class::Taker
+                    && matches!(
+                        e.kind,
+                        EventKind::Add {
+                            insert_before: None,
+                            ..
+                        }
+                    ))
+            {
+                book.apply(e)?;
+                continue;
+            }
             let (traded, _) = event_sizes(&book, e);
             let mut new_fill = traded > 0 && out.contains_key(&e.oid);
             let removed = matches!(e.kind, EventKind::Remove { .. });
             pending.retain_mut(|p| {
                 if p.resting && e.oid == p.oid {
-                    p.lots += traded;
+                    // Valid fills never exceed this placement's initial
+                    // size. Let book.apply report an invalid second fill.
+                    p.lots = p.lots.saturating_add(traded);
                     p.resting = !removed;
                     new_fill = false;
                     return true;
