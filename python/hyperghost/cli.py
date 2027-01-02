@@ -27,10 +27,16 @@ def run(args: Sequence[str]) -> int:
     status: 0 on success, 1 when ``check`` found problems, 2 on a usage, I/O
     or verification error. Output goes straight to this process's stdout
     and stderr, not through ``sys.stdout``."""
-    args = [os.fspath(a) for a in args]
+    args = [os.fsdecode(a) for a in args]
     sys.stdout.flush()
     sys.stderr.flush()
-    return _cli(args)
+    try:
+        return _cli(args)
+    except UnicodeEncodeError:
+        # POSIX argv can contain undecodable bytes, which the native
+        # command's UTF-8 strings cannot represent.
+        print("error: command arguments must be valid UTF-8", file=sys.stderr)
+        return 2
 
 
 def main(argv: Sequence[str] | None = None) -> int:
