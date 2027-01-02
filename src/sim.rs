@@ -2424,17 +2424,22 @@ impl State {
         self.share_order = order;
     }
 
-    /// Retire immediately so a duplicate cancel still misses. Slots stay
+    /// Mark immediately so a duplicate cancel still misses. Slots stay
     /// valid until the cancel phase finishes, when survivors move once.
-    fn cancel_slot(&mut self, id: OrderId) -> Option<usize> {
+    fn mark_canceled(&mut self, id: OrderId) -> Option<usize> {
         let o = &mut self.orders[id.0 as usize];
         if o.status != Status::Resting {
             o.cancel_missed = true;
             return None;
         }
         o.status = Status::Canceled;
-        self.stop_following(id);
         Some(self.slots[id.0 as usize])
+    }
+
+    fn cancel_slot(&mut self, id: OrderId) -> Option<usize> {
+        let slot = self.mark_canceled(id)?;
+        self.stop_following(id);
+        Some(slot)
     }
 
     /// Remove a single order and repair the slots that moved.
@@ -2452,16 +2457,43 @@ impl State {
     }
 
     fn run_cancels(&mut self, b: &Batch) {
-        let cancels = self.take_due(b, |_, a| matches!(a, Action::Cancel(_)));
+        let mut cancels = self.take_due(b, |_, a| matches!(a, Action::Cancel(_)));
         if let [Action::Cancel(id)] = cancels.as_slice() {
             self.apply_cancel(*id);
             return;
         }
         let mut first = self.resting.len();
-        for a in cancels {
-            if let Action::Cancel(id) = a {
-                if let Some(slot) = self.cancel_slot(id) {
-                    first = first.min(slot);
+        cancels.retain(|a| {
+            let Action::Cancel(id) = *a else {
+                return false;
+            };
+            let Some(slot) = self.mark_canceled(id) else {
+                return false;
+            };
+            first = first.min(slot);
+            self.queues[id.0 as usize]
+                .as_mut()
+                .expect("resting orders have a queue")
+                .retire();
+            true
+        });
+        // Large bursts at one price can spend quadratic time searching
+        // that level. Once that work could exceed a full pass over the
+        // index, filter it once. Keep small bursts local, especially
+        // when at least three quarters of the levels are untouched.
+        if !cancels.is_empty() && cancels.len() == self.resting.len() {
+            self.by_price = PriceIndex::default();
+        } else if cancels.len() >= 8
+            && cancels.len() >= self.by_price.level_count().div_ceil(4)
+            && cancels.len().saturating_mul(cancels.len()) >= self.resting.len()
+        {
+            self.by_price
+                .retain(|id| self.orders[id.0 as usize].status == Status::Resting);
+        } else {
+            for a in cancels {
+                if let Action::Cancel(id) = a {
+                    let o = &self.orders[id.0 as usize];
+                    self.by_price.remove(o.side, o.px, id);
                 }
             }
         }
