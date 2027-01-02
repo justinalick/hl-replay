@@ -50,7 +50,7 @@
 mod clocks;
 pub use clocks::{ClockIssue, ClockReport};
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::hash::Hasher;
 use std::io::{self, BufRead, Read};
@@ -253,7 +253,7 @@ pub struct CheckpointFile {
 pub struct Window {
     /// First block (`checkpoint + 1`).
     pub from: u64,
-    /// Last block: the height of the last checkpoint in the usable range.
+    /// Last block: the last checkpoint reachable in order from the seed.
     pub to: u64,
     /// Number of blocks.
     pub blocks: u64,
@@ -1156,6 +1156,7 @@ fn scan(
     let mut reports = Vec::new();
     let mut streams = Vec::new();
     let mut bad_all = Vec::new();
+    let mut ordered = Vec::new();
     for s in Stream::ALL {
         let files = &mut by_stream[s as usize];
         if files.is_empty() {
@@ -1170,11 +1171,12 @@ fn scan(
         if let Some(audit) = audit {
             reports.push(audit.finish());
         }
+        ordered.push(ordered_ends(&scan.runs));
         let (rep, bad) = scan.finish();
         bad_all.extend(bad);
         streams.push(rep);
     }
-    let mut report = assemble(root, streams, &bad_all, checkpoints, &times);
+    let mut report = assemble(root, streams, &bad_all, checkpoints, &times, &ordered);
     count_closing_books(&files, &mut report);
     Ok((report, reports))
 }
@@ -1289,45 +1291,86 @@ fn mismatches(streams: &[StreamReport], found: &[Stream]) -> (Vec<Mismatch>, usi
     (mismatches, mismatch_count)
 }
 
-/// A window per usable range with two checkpoints in it (the first starts
-/// it, the last ends it), and the usable blocks no window covers.
-fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (Vec<Window>, u64) {
+/// For each present starting block, how far could [`WindowReader`] get?
+/// Store reachability by run. Prepending a run
+/// a..=b makes every start within it reach b, then whatever was already
+/// reachable from b+1. Earlier starts cannot use this prepended run.
+fn ordered_ends(runs: &[Range]) -> BTreeMap<u64, u64> {
+    let mut ends = BTreeMap::new();
+    for &Range { from, to } in runs.iter().rev() {
+        let end = ends
+            .range(..=to.saturating_add(1))
+            .next_back()
+            .map_or(to, |(_, &last)| to.max(last));
+        while let Some((&key, _)) = ends.range(from..=to).next() {
+            ends.remove(&key);
+        }
+        ends.insert(from, end);
+    }
+    ends
+}
+
+/// Extend each window to the furthest reachable checkpoint. If the
+/// next interval is out of order, try again from a fresh checkpoint.
+fn windows(
+    usable: &[Range],
+    checkpoints: &[CheckpointFile],
+    times: &Times,
+    ordered: &[BTreeMap<u64, u64>],
+    notes: &mut Vec<String>,
+) -> (Vec<Window>, u64) {
     let mut windows = Vec::new();
     let mut unanchored = 0;
+    let mut reversals = 0;
     for r in usable {
-        let start = checkpoints
-            .iter()
-            .filter(|c| c.height.is_some_and(|h| h < r.to && h + 1 >= r.from))
-            .min_by_key(|c| (c.height, c.kind != "l4"));
-        let Some(c) = start else {
-            unanchored += r.len();
-            continue;
-        };
-        let h = c.height.expect("filtered");
-        let mut verify_at: Vec<u64> = checkpoints
-            .iter()
-            .filter_map(|c| c.height)
-            .filter(|&v| v > h && v <= r.to)
-            .collect();
-        verify_at.dedup();
-        // A replay is only verified up to its last checkpoint.
-        let Some(&to) = verify_at.last() else {
-            unanchored += r.len();
-            continue;
-        };
-        unanchored += r.len() - (to - h);
-        windows.push(Window {
-            from: h + 1,
-            to,
-            blocks: to - h,
-            from_time: times.get(h + 1),
-            to_time: times.get(to),
-            checkpoint: h,
-            checkpoint_path: c.path.clone(),
-            checkpoint_kind: c.kind,
-            verify_at,
-            closing: None,
-        });
+        unanchored += r.len();
+        let lo = checkpoints.partition_point(|c| c.height < Some(r.from.saturating_sub(1)));
+        let hi = checkpoints.partition_point(|c| c.height <= Some(r.to));
+        let mut seeds = &checkpoints[lo..hi];
+        while let Some(seed) = seeds.first() {
+            let h = seed.height.expect("filtered");
+            if h == r.to {
+                break;
+            }
+            let same = seeds.partition_point(|c| c.height == Some(h));
+            let c = seeds[..same]
+                .iter()
+                .find(|c| c.kind == "l4")
+                .unwrap_or(seed);
+            let end = ordered
+                .iter()
+                .filter_map(|ends| ends.range(..=h + 1).next_back().map(|(_, &last)| last))
+                .min()
+                .unwrap_or(r.to);
+            let stop = seeds.partition_point(|c| c.height <= Some(end));
+            if stop < seeds.len() {
+                reversals += 1;
+            }
+            if stop == same {
+                seeds = &seeds[same..];
+                continue;
+            }
+            let mut verify_at: Vec<_> = seeds[same..stop].iter().filter_map(|c| c.height).collect();
+            verify_at.dedup();
+            let to = *verify_at.last().expect("at least one closing checkpoint");
+            unanchored -= to - h;
+            windows.push(Window {
+                from: h + 1,
+                to,
+                blocks: to - h,
+                from_time: times.get(h + 1),
+                to_time: times.get(to),
+                checkpoint: h,
+                checkpoint_path: c.path.clone(),
+                checkpoint_kind: c.kind,
+                verify_at,
+                closing: None,
+            });
+            seeds = &seeds[seeds.partition_point(|c| c.height < Some(to))..];
+        }
+    }
+    if reversals > 0 {
+        notes.push(format!("{reversals} checkpoint start(s) cannot reach all later checkpoints in the usable range in file order"));
     }
     (windows, unanchored)
 }
@@ -1338,6 +1381,7 @@ fn assemble(
     bad: &[Range],
     checkpoints: Vec<CheckpointFile>,
     times: &Times,
+    ordered: &[BTreeMap<u64, u64>],
 ) -> CheckReport {
     let found: Vec<Stream> = streams.iter().map(|s| s.stream).collect();
     let mut required = vec![Stream::Diffs, Stream::Fills];
@@ -1393,7 +1437,7 @@ fn assemble(
         );
         (Vec::new(), usable.iter().map(|r| r.len()).sum())
     } else {
-        windows(&usable, &checkpoints, times)
+        windows(&usable, &checkpoints, times, ordered, &mut notes)
     };
 
     for s in &streams {
@@ -2083,6 +2127,36 @@ mod tests {
             b"",
         ] {
             assert_eq!(fast_head(line), None, "{}", String::from_utf8_lossy(line));
+        }
+    }
+
+    #[test]
+    fn ordered_runs_match_sequential_reads() {
+        // Every seven-row ordering of four heights, with gaps and repeats.
+        for mut code in 0..4_u64.pow(7) {
+            let mut scan = StreamScan::new(Stream::Diffs);
+            let mut rows = [0; 7];
+            for row in &mut rows {
+                *row = code % 4 + 1;
+                code /= 4;
+                scan.push_run(*row);
+            }
+            let ends = ordered_ends(&scan.runs);
+            for start in 1..=4 {
+                let mut through = start - 1;
+                for b in rows {
+                    if b == through + 1 {
+                        through = b;
+                    }
+                }
+                if through >= start {
+                    assert_eq!(
+                        *ends.range(..=start).next_back().unwrap().1,
+                        through,
+                        "{rows:?} from {start}"
+                    );
+                }
+            }
         }
     }
 
