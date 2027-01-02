@@ -32,7 +32,7 @@ class Health:
         self.stop = stop
         self.frame = self.clock = None
         self.epoch = -1
-        self._expiry = None
+        self._expiry = self._max_offset = None
 
     def fail(self, reason):
         self.frame = None
@@ -60,7 +60,7 @@ class Health:
         ):
             self.fail("gap")
         if prev is None:
-            self._expiry = None
+            self._expiry = self._max_offset = None
         else:
             # A new height resets silence. Its age can only improve
             # by the actual advance of the exchange timestamp.
@@ -112,12 +112,17 @@ class Health:
             self._expiry = deadline
         # A delayed check must not let wall time catch up to a frame
         # whose exchange timestamp was impossible at local receipt.
+        # Keep the tightest upper bound on wall minus monotonic time
+        # across heights, even if later samples become less precise.
+        upper = clock.wall + clock.uncertainty - clock.mono
+        if self._max_offset is None or upper < self._max_offset:
+            self._max_offset = upper
         elapsed = clock.mono - f.received_ns
         if (
             not 0 <= elapsed < self.silence
             or clock.mono >= self._expiry
             or clock.wall + clock.uncertainty - f.exchange_ns >= self.age
-            or f.exchange_ns > clock.wall + clock.uncertainty - elapsed
+            or f.exchange_ns > f.received_ns + self._max_offset
             or f.height - f.verified > self.max_blocks
         ):
             raise PermissionError("old book")
