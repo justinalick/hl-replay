@@ -53,7 +53,8 @@ def write(dest, pieces, n, skip=(), inside_block=False, spoil=None):
     for h in range(n):
         lo, hi = cuts[h - 1] if h else 0, cuts[h] if h < n - 1 else 1 << 63
         folder, names = _july2026._names("BTC", T0 + timedelta(hours=h), 3600)
-        manifest = {}
+        manifest = {"schema": data.SCHEMA, "written_by": _july2026.WRITER, "coin": "BTC",
+                    "date": f"{T0:%Y%m%d}", "hour": h, "window_seconds": 3600}
         for kind, all_rows in pieces.items():
             mine = [r for t, r in all_rows if lo <= t < hi]
             if inside_block:  # the first two rows of a block end the file before
