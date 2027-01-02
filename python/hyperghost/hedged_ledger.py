@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import MAX_PREC, Decimal, Inexact, Rounded, getcontext
+from decimal import MAX_PREC, Decimal, DefaultContext, Inexact, Overflow, Rounded, getcontext
 
 
 def _arithmetic():
@@ -18,6 +18,12 @@ def _arithmetic():
     exact = context.copy()
     exact.clamp = 0
     exact.prec = MAX_PREC
+    if not context.traps[Overflow]:
+        # A small caller Emax must not silently turn a finite posting into
+        # infinity. Restore at least the standard range, then fail atomically
+        # if the result exceeds even that working range.
+        exact.Emax = max(context.Emax, DefaultContext.Emax)
+        exact.traps[Overflow] = True
     return exact
 
 
