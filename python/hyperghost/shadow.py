@@ -161,8 +161,10 @@ def parity(replay, path):
     start = outcomes[0][0]
     prev = outcomes[-1][0]
     pos = bisect_right(heights, start)
-    arrival = start + order["latency"]
-    active = pos + order["latency"] - 1
+    # Live.place schedules zero latency for the next chain block.
+    latency = 1 if order["latency"] == 0 else order["latency"]
+    arrival = start + latency
+    active = pos + latency - 1
     info = {
         "chain_arrival": arrival,
         "active_arrival": heights[active] if active < len(heights) else None,
