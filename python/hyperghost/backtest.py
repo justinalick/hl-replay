@@ -483,14 +483,22 @@ def _stretch(windows, jobs):
     def each():
         for w in windows:
             t, m = _marks(w, mids[-1] if mids else None)
-            # The first block of an hour can carry a time just before it. At
-            # midnight that would count as one more day.
-            ts.extend(start if start - _july2026.EDGE_NS < x < start else x for x in t)
+            ts.extend(t)
             mids.extend(m)
             yield w
 
     sims = kit._simulate_together(each(), jobs)
-    return [_numbers(ts, mids, sim, job, windows.market) for sim, job in zip(sims, jobs)]
+    rows = [_numbers(ts, mids, sim, job, windows.market) for sim, job in zip(sims, jobs)]
+    # A block stamped just before the hour belongs to its first reporting
+    # bucket. Keep the original clock for funding and measured delays.
+    if ts and start - _july2026.EDGE_NS < ts[0] < start:
+        for row, job in zip(rows, jobs):
+            buckets = row["_buckets"]
+            first = start // (job["bucket_s"] * 10**9)
+            early = range(ts[0] // (job["bucket_s"] * 10**9), first)
+            if early:
+                buckets[first] = math.fsum([buckets.pop(k) for k in early] + [buckets.get(first, 0.0)])
+    return rows
 
 
 def _row(r):
