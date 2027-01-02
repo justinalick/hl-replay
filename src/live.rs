@@ -3780,8 +3780,17 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     // directory scan names the file; behind a symlink the two differ.
     let given = dir;
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
-    // Per process, so two views sharing a directory don't write one file.
-    let tmp = dir.join(format!("{REQUEST_PREFIX}{}.json.tmp", std::process::id()));
+    // Multiple views in this process may be waiting for replies at once.
+    // Skip unfinished files left by an earlier run with the same pid.
+    static REQUEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let pid = std::process::id();
+    let tmp = loop {
+        let id = REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("{REQUEST_PREFIX}{pid}.{id}.json.tmp"));
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            break path;
+        }
+    };
     let body = serde_json::json!({
         "type": "fileSnapshot",
         "request": {"type": "l4Snapshots", "includeUsers": true, "includeTriggerOrders": false},
