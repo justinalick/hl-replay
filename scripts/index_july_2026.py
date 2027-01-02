@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,6 +36,22 @@ from _july2026 import BASE, COINS, RECORD, locate  # noqa: E402
 ARCHIVES = ["book_diffs_202607.tar", "trades_202607.tar"] + [
     f"{c.lower()}_{kind}_202607.tar" for kind in ("orders", "rejected") for c in COINS]
 HOUR = re.compile(r"\./(\d{8})/(?:ex|[a-z]+_)?(\d+)(?:_rejected)?\.(?:data|jsonl)\.xz")
+
+
+def retry_delay(value):
+    """Retry-After can be delay seconds or an HTTP date."""
+    if value is None:
+        return 15
+    try:
+        value = value.strip()
+        if value.isascii() and value.isdigit():
+            return int(value)
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0, when.timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 15
 
 
 def get(name, byte_range=None):
@@ -70,7 +87,7 @@ def get(name, byte_range=None):
                 return body
         except urllib.error.HTTPError as e:
             e.close()
-            time.sleep(int(e.headers.get("Retry-After") or 15) + 1)
+            time.sleep(retry_delay(e.headers.get("Retry-After")) + 1)
         except (OSError, HTTPException):
             time.sleep(5)
     raise SystemExit(f"{name}: gave up")
