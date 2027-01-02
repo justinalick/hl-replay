@@ -62,6 +62,10 @@
 //! checks the preceding nonempty hour for overlapping blocks. When
 //! seeking into the latest growing hour, the validator can retain a
 //! predecessor suffix under 1 MiB to avoid a second pass over that file.
+//! For an existing checkpoint, plain startup hours are scanned in file
+//! order because restart rewinds can hide earlier overlapping blocks.
+//! Only a fresh info-server snapshot uses the fast jump into a plain
+//! hour, assuming ascending heights in the skipped prefix.
 //! A reseed reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
@@ -694,6 +698,8 @@ struct Tail {
     partial: Vec<u8>,
     // One buffer per stream is enough when the writer appends one line.
     spare: Vec<u8>,
+    /// Jump past historical output at a freshly requested snapshot.
+    jump_to: Option<u64>,
     /// Blocks before this are skipped.
     start: u64,
     /// Next block expected, once the first is read.
@@ -735,6 +741,7 @@ impl Tail {
             buf: vec![0; READ_CHUNK],
             partial: Vec::new(),
             spare: Vec::new(),
+            jump_to: None,
             start: 0,
             next: None,
             hashes: VecDeque::new(),
@@ -770,8 +777,7 @@ impl Tail {
         // when the selected hour is the last file and is already growing.
         let plain_latest = pick.is_some_and(|i| i + 1 == files.len() && growing(&files[i]));
         // A restart can leave the last complete height below an earlier
-        // copy of the first required block. Keep the neighbour and let
-        // open_hour seek near the requested block in plain files.
+        // copy of the first required block. Keep the neighbour.
         let pick = previous.or(pick).unwrap_or(0);
         self.start = from;
         self.next = None;
@@ -804,10 +810,11 @@ impl Tail {
         let growing = growing(&p);
         let mut file = File::open(&p)?;
         if growing {
-            // Until we reach the requested block, seek near it in both
-            // the neighbour and the selected hour (each can be gigabytes).
-            if self.next.is_none() && self.start > 0 {
-                let at = line_before(&mut file, self.start)?;
+            // A lower height at a bisection midpoint cannot rule out a
+            // previous copy of the requested block before a deep rewind.
+            // Only jump for a snapshot just requested from this node.
+            if let Some(from) = self.jump_to.filter(|_| self.next.is_none()) {
+                let at = line_before(&mut file, from)?;
                 file.seek(io::SeekFrom::Start(at))?;
             }
             self.src = Some(Box::new(file));
@@ -924,9 +931,9 @@ impl Tail {
                 Err(e) => return Err(e),
             };
             if n > 0 {
-                let mut chunk = std::mem::take(&mut self.buf);
-                self.split(&chunk[..n], notes, trouble);
-                std::mem::swap(&mut self.buf, &mut chunk);
+                if self.read_chunk(n, notes, trouble) {
+                    return Ok(());
+                }
                 continue;
             }
             // End of what is there now.
@@ -965,6 +972,23 @@ impl Tail {
         Ok(())
     }
 
+    // Return true when a full chunk of startup history used this poll's budget.
+    fn read_chunk(&mut self, n: usize, notes: &mut [Note], trouble: &mut Vec<Trouble>) -> bool {
+        let mut chunk = std::mem::take(&mut self.buf);
+        self.split(&chunk[..n], notes, trouble);
+        std::mem::swap(&mut self.buf, &mut chunk);
+        if self.growing && self.next.is_none() && n == READ_CHUNK {
+            // The next chunk may already be on disk. Wake a watcher
+            // without waiting for a new append.
+            if let Some(wake) = &self.archive_wake {
+                let _ = wake.try_send(());
+            }
+            self.read_state = ReadState::Budget;
+            return true;
+        }
+        false
+    }
+
     fn finish_file(&mut self, notes: &mut Vec<Note>, trouble: &mut Vec<Trouble>) {
         if self.partial.is_empty() {
             return;
@@ -987,6 +1011,19 @@ impl Tail {
     fn split(&mut self, chunk: &[u8], _notes: &mut [Note], trouble: &mut Vec<Trouble>) {
         let mut rest = chunk;
         while let Some(i) = memchr::memchr(b'\n', rest) {
+            // Validate skipped plain records directly from the read
+            // buffer. They need neither a copy nor a duplicate hash.
+            if self.next.is_none()
+                && self.growing
+                && self.start > 0
+                && self.partial.is_empty()
+                && serde_json::from_slice::<Head<'_>>(&rest[..i])
+                    .is_ok_and(|h| h.block_number < self.start)
+            {
+                self.last_line = Instant::now();
+                rest = &rest[i + 1..];
+                continue;
+            }
             let mut line = if self.partial.is_empty() {
                 std::mem::take(&mut self.spare)
             } else {
@@ -1930,6 +1967,9 @@ impl Live {
         for t in &mut live.tails {
             t.archive_wake.clone_from(&wake);
             t.cpus = live.helper_cpus;
+            t.jump_to = seed
+                .filter(|h| live.own_snapshots.contains_key(h))
+                .map(|_| from);
             t.seek(from)?;
         }
         Ok(live)
@@ -4830,6 +4870,40 @@ mod seek_tests {
         }
         assert_eq!(heights, [123_459, 123_460]);
         assert_eq!(live.health(), &Health::Serving { verified: 123_458 });
+    }
+
+    #[test]
+    fn plain_prefix_scan_yields_and_wakes_but_fresh_snapshots_jump() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let row = |h, size| {
+            format!(
+                "{{\"block_number\":{h},\"block_time\":\"t\",\"events\":[{}]}}\n",
+                " ".repeat(size)
+            )
+        };
+        let text = row(100, READ_CHUNK) + &row(101, 0) + &row(102, 0);
+        std::fs::write(day.join("9"), text).unwrap();
+        for fresh in [false, true] {
+            let mut tail = Tail::new(Stream::Diffs, dir.path().to_owned());
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            tail.archive_wake = Some(tx);
+            tail.jump_to = fresh.then_some(102);
+            tail.seek(102).unwrap();
+            let mut trouble = vec![];
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            if !fresh {
+                assert!(tail.out.is_empty());
+                assert!(tail.read_state == ReadState::Budget);
+                rx.try_recv().unwrap();
+                tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                    .unwrap();
+            }
+            assert!(trouble.is_empty());
+            assert_eq!(tail.pop().unwrap().block, 102);
+        }
     }
 
     #[test]
