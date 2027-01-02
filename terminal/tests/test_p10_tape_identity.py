@@ -92,3 +92,22 @@ def test_final_identity_check_still_owns_scanner(tmp_path, monkeypatch):
         monkeypatch.setattr(web.os.path, "samestat", verify)
         tape.data("BTC", 0)
     assert probes and not probes[-1]
+
+
+def test_unverifiable_final_read_retires_view(tmp_path, monkeypatch):
+    path = tmp_path / "a"
+    record(path, 10)
+    tape = web.Tape(path)
+    original = type(path).stat
+
+    def unavailable(p, *args, **kwargs):
+        if p == path and tape.cursor:
+            raise PermissionError("recording unavailable")
+        return original(p, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "stat", unavailable)
+        with pytest.raises(ValueError, match="tape changed"):
+            tape.data("BTC", 0)
+    with pytest.raises(ValueError, match="tape changed"):
+        tape.data("BTC", 0)

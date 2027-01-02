@@ -30,7 +30,7 @@ def same_tape(method):
                 identity = self.identity
                 if identity is not None and os.path.samestat(identity, Path(self.path).stat()):
                     return
-            except FileNotFoundError:
+            except OSError:
                 pass
             # A rejected read may already have advanced the shared scanner.
             # Never resume that viewer, even if the old path is restored.
