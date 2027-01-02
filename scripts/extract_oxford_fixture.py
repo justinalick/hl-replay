@@ -124,10 +124,21 @@ def curl(url, byte_range=None):
 
 def read_range(url, start, end):
     p = curl(url, (start, end))
-    data = p.stdout.read()
-    p.wait()
-    if len(data) != end - start + 1:
-        sys.exit(f"short range read at {start}: got {len(data)} bytes")
+    want = end - start + 1
+    # If a mirror ignores Range, stop after the first excess byte
+    # instead of buffering a multi-gigabyte archive or waiting on curl.
+    try:
+        data = p.stdout.read(want + 1)
+        if len(data) > want:
+            sys.exit(f"range read at {start} exceeds {want} bytes")
+    except BaseException:
+        p.kill()
+        raise
+    finally:
+        p.stdout.close()
+        status = p.wait()
+    if len(data) != want or status:
+        sys.exit(f"range read at {start}: got {len(data)} of {want} bytes, curl exited {status}")
     return data
 
 
