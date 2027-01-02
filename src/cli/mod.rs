@@ -413,27 +413,33 @@ fn check(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if json {
+    let output = if json {
         let output = if clocks {
             serde_json::to_string_pretty(&checked)
         } else {
             serde_json::to_string_pretty(&checked.report)
         };
         match output {
-            Ok(s) => println!("{s}"),
+            Ok(s) => commands::write_report(format_args!("{s}\n")),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
         }
     } else {
-        print!("{}", checked.report.to_text());
+        use std::fmt::Write as _;
+        let mut text = checked.report.to_text();
         if clocks {
-            println!("\nBlock clocks (diagnostic only, separate from coverage)");
+            text.push_str("\nBlock clocks (diagnostic only, separate from coverage)\n");
         }
         for audit in checked.clocks {
-            println!("{audit}");
+            writeln!(text, "{audit}").expect("writing to a String cannot fail");
         }
+        commands::write_report(format_args!("{text}"))
+    };
+    if let Err(e) = output {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
     }
     if checked.report.problems == 0 {
         ExitCode::SUCCESS
