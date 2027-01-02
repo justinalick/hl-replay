@@ -569,5 +569,5 @@ def test_status_xz_input_can_pause_without_ending_the_member(tmp_path):
     path = tmp_path / "status.gz"
     assert extract(archive, path)["records"] == 1
     assert gzip.decompress(path.read_bytes()) == raw
-    with pytest.raises(data.FetchError, match="ended"):
+    with pytest.raises(data.FetchError, match="truncated"):
         extract(archive[:len(archive) // 2], tmp_path / "short.gz")
