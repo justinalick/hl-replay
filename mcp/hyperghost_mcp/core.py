@@ -336,7 +336,7 @@ class Store:
         order = sim.orders.row(0, named=True)
         return {
             "window": w.id,
-            "inputs": s.inputs,
+            "inputs": {**s.inputs, "horizon_blocks": h},
             "order": {
                 "side": order["side"],
                 "price": order["px"],
