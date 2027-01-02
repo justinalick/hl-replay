@@ -3747,6 +3747,7 @@ fn remove_abandoned_requests(dir: &Path) {
 
 const SNAPSHOT_SUFFIX: &str = ".l4_snapshot.json";
 const REQUEST_PREFIX: &str = "info_l4_snapshot.";
+static REQUEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Connect to `addr`, giving each address it resolves to 5 s.
 fn connect(addr: &str) -> io::Result<std::net::TcpStream> {
@@ -3782,7 +3783,6 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
     // Multiple views in this process may be waiting for replies at once.
     // Skip unfinished files left by an earlier run with the same pid.
-    static REQUEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let pid = std::process::id();
     let tmp = loop {
         let id = REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
