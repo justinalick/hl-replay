@@ -221,13 +221,26 @@ class Portfolio:
         """Venue intervention between blocks, including pending orders."""
         if self.stopped:
             raise RuntimeError("stopped")
-        self._books[market].withdraw_all()
+        book = self._books[market]
+        if self._accounting or self._cut_complete:
+            self._notify("_before_withdrawal", market)
+        book.withdraw_all()
         for key in tuple(self._pending_cancels):
             if key.market == market:
                 del self._pending_cancels[key]
         for key in tuple(self.open):
             if key.market == market:
                 self._refresh(key)
+
+        # Post-match withdrawals (including Liquidator.on_clock) can be
+        # the last action on a tape. Before matching, on_block will see
+        # the withdrawal together with the new market observations.
+        if self._accounting or self._cut_complete:
+            try:
+                self._notify("_after_withdrawal")
+            except Exception:
+                self.stopped = True
+                raise
 
     def cancel(self, key):
         if self.stopped or key not in self.open:
