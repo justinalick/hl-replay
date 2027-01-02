@@ -49,6 +49,7 @@ import struct
 import subprocess
 import sys
 import re
+import tarfile
 import zlib
 from pathlib import Path
 
@@ -132,9 +133,16 @@ def read_range(url, start, end):
 
 
 def tar_header(h):
-    name = h[:100].rstrip(b"\0").decode()
-    size = int(h[124:136].rstrip(b"\0 ") or b"0", 8)
-    return name, size
+    """Use the same checksum and full ustar name as the archive mirror."""
+    try:
+        member = tarfile.TarInfo.frombuf(h, "utf-8", "strict")
+    except tarfile.EOFHeaderError:
+        return "", 0
+    except tarfile.HeaderError as exc:
+        sys.exit(f"invalid tar header: {exc}")
+    if member.size < 0:
+        sys.exit("negative tar member size")
+    return member.name, member.size
 
 
 def find_tar_member(url, member, max_hops=800):
@@ -215,6 +223,8 @@ def read_status_tar(blocks, member, seconds):
                     break
                 name, size = tar_header(tarbuf[:512])
                 tarbuf = tarbuf[512:]
+                if not name:
+                    sys.exit(f"member {member} not found")
                 if name == member:
                     gz = GzipDecoder()
                     remaining = size
