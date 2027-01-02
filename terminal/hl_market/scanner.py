@@ -443,6 +443,7 @@ def cli(args):
         if args.forward is not None:
             if args.follow or args.forward <= 0:
                 raise ValueError("--forward requires positive seconds and offline mode")
+        if not args.follow:
             db.execute("BEGIN")
         start = (
             db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
