@@ -682,113 +682,97 @@ pub fn visible_fills(
     events: &[Event],
     oids: &[u64],
 ) -> Result<FxHashMap<u64, u64>, BookError> {
-    let set: FxHashSet<u64> = oids.iter().copied().collect();
-    let trades = |e: &Event| {
-        matches!(
-            e.kind,
-            EventKind::Fill { .. }
-                | EventKind::Remove {
-                    reason: RemoveReason::Fill
-                }
-        )
-    };
-    let ahead_of = |book: &Book, oid: u64| -> Option<FxHashSet<u64>> {
-        let (side, px, _) = book.order(oid)?;
-        let level = book.level_orders(side, px);
-        Some(
-            level
-                .into_iter()
-                .map(|(o, _)| o)
-                .take_while(|&o| o != oid)
-                .collect(),
-        )
-    };
+    // A partial fill may be followed by a priority insertion or a modify
+    // in a later batch. Follow the queue from the fill until a trace, and
+    // retire each position when it leaves, even if the ID is reused.
+    struct Pending {
+        oid: u64,
+        side: Side,
+        px: Px,
+        lots: u64,
+        ahead: FxHashSet<u64>,
+        resting: bool,
+    }
+
     let mut book = start.clone();
     let mut out: FxHashMap<u64, u64> = oids.iter().map(|&o| (o, 0)).collect();
+    let mut pending = Vec::<Pending>::new();
     let (mut at, mut index) = (0, 0);
     while let Some(b) = next_block(events, at, index) {
-        let block = &events[b.start..b.end];
-        (at, index) = (b.end, index + 1);
-        // The orders of `oids` that trade in this block.
-        let mine: FxHashSet<u64> = block
-            .iter()
-            .filter(|e| trades(e) && set.contains(&e.oid))
-            .map(|e| e.oid)
-            .collect();
-        if mine.is_empty() {
-            for e in block {
-                book.apply(e)?;
-            }
-            continue;
-        }
-        // Who stands ahead of each of them: at the start of the block, or
-        // when it is added inside it.
-        let mut ahead: FxHashMap<u64, FxHashSet<u64>> = mine
-            .iter()
-            .filter_map(|&o| Some((o, ahead_of(&book, o)?)))
-            .collect();
-        let mut fills: Vec<(usize, u64)> = Vec::new();
-        let mut rests: Vec<usize> = Vec::new();
-        for (i, e) in block.iter().enumerate() {
-            let t = match e.kind {
-                EventKind::Fill { before, after } => before.0.saturating_sub(after.0),
-                EventKind::Remove {
-                    reason: RemoveReason::Fill,
-                } => book.size_of(e.oid).map_or(0, |s| s.0),
-                _ => 0,
-            };
-            if t > 0 {
-                fills.push((i, t));
-            }
-            book.apply(e)?;
-            if let EventKind::Add { insert_before, .. } = e.kind {
-                if e.class == Class::Taker {
-                    rests.push(i);
-                }
-                // A priority add in front of the order, or of one ahead of
-                // it, is ahead of it.
-                if let Some(x) = insert_before {
-                    for (o, a) in &mut ahead {
-                        if x == *o || a.contains(&x) {
-                            a.insert(e.oid);
+        pending.clear();
+        for e in &events[b.start..b.end] {
+            // Appending an ordinary maker or reducing a size cannot
+            // move an order ahead of a pending fill or reveal a trace.
+            if matches!(e.kind, EventKind::Resize { .. })
+                || (e.class != Class::Taker
+                    && matches!(
+                        e.kind,
+                        EventKind::Add {
+                            insert_before: None,
+                            ..
                         }
-                    }
-                }
-                if mine.contains(&e.oid) {
-                    if let Some(a) = ahead_of(&book, e.oid) {
-                        ahead.insert(e.oid, a);
-                    }
-                }
-            }
-        }
-        for &(i, t) in &fills {
-            let e = &block[i];
-            if !set.contains(&e.oid) {
+                    ))
+            {
+                book.apply(e)?;
                 continue;
             }
-            let worse = |px: Px| match e.side {
-                Side::Bid => px < e.px,
-                Side::Ask => px > e.px,
-            };
-            let in_front = |o: u64| ahead.get(&e.oid).is_some_and(|a| a.contains(&o));
-            // Only what comes after the fill counts: under price-time
-            // priority nothing behind the order or through its price trades
-            // before it does, and in a block of several batches an earlier
-            // batch can trade at its price before the order is added.
-            let seen = fills.iter().any(|&(k, _)| {
-                let o = &block[k];
-                k > i
-                    && o.oid != e.oid
-                    && o.side == e.side
-                    && (worse(o.px) || (o.px == e.px && !in_front(o.oid)))
-            }) || rests.iter().any(|&k| {
-                let o = &block[k];
-                k > i && o.side != e.side && (o.px == e.px || worse(o.px))
+            let (traded, _) = event_sizes(&book, e);
+            let mut new_fill = traded > 0 && out.contains_key(&e.oid);
+            let removed = matches!(e.kind, EventKind::Remove { .. });
+            pending.retain_mut(|p| {
+                if p.resting && e.oid == p.oid {
+                    // Valid fills never exceed this placement's initial
+                    // size. Let book.apply report an invalid second fill.
+                    p.lots = p.lots.saturating_add(traded);
+                    p.resting = !removed;
+                    new_fill = false;
+                    return true;
+                }
+                let worse = match p.side {
+                    Side::Bid => e.px < p.px,
+                    Side::Ask => e.px > p.px,
+                };
+                let seen = if e.side == p.side {
+                    traded > 0 && (worse || (e.px == p.px && !p.ahead.contains(&e.oid)))
+                } else {
+                    e.class == Class::Taker
+                        && matches!(e.kind, EventKind::Add { .. })
+                        && (worse || e.px == p.px)
+                };
+                if seen {
+                    *out.entry(p.oid).or_default() += p.lots;
+                    return false;
+                }
+                if removed {
+                    p.ahead.remove(&e.oid);
+                } else if let EventKind::Add {
+                    insert_before: Some(x),
+                    ..
+                } = e.kind
+                {
+                    if (p.resting && x == p.oid) || p.ahead.contains(&x) {
+                        p.ahead.insert(e.oid);
+                    }
+                }
+                true
             });
-            if seen {
-                *out.entry(e.oid).or_default() += t;
+            if new_fill {
+                pending.push(Pending {
+                    oid: e.oid,
+                    side: e.side,
+                    px: e.px,
+                    lots: traded,
+                    ahead: book
+                        .iter_level_orders(e.side, e.px)
+                        .map(|(o, _)| o)
+                        .take_while(|&o| o != e.oid)
+                        .collect(),
+                    resting: !removed,
+                });
             }
+            book.apply(e)?;
         }
+        (at, index) = (b.end, index + 1);
     }
     Ok(out)
 }
