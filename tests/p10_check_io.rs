@@ -14,7 +14,7 @@ fn check_stdout_failure() {
         cmd.arg("check").arg(dir.path()).args(flags);
         let ok = cmd.output().unwrap();
         assert_eq!(ok.status.code(), Some(1));
-        assert!(!ok.stdout.is_empty());
+        assert_ne!(ok.stdout.len(), 0);
         let full = cmd
             .stdout(std::fs::File::create("/dev/full").unwrap())
             .output()
