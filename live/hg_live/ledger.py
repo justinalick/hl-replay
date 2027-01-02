@@ -335,14 +335,20 @@ class Ledger:
 
     @staticmethod
     def snapshot(db):
-        t = db.execute("SELECT * FROM totals").fetchone()
-        working = [
-            list(row)
-            for row in db.execute(
-                "SELECT client,oid,leaves,price FROM orders WHERE leaves!=0 ORDER BY client"
-            )
-        ]
-        return dict(position=t["position"], cash=t["cash"], working=working)
+        # One statement gives autocommit readers the same SQLite snapshot
+        # for balances and leaves, even as another connection applies a fill.
+        # NULL sorts before every client ID, so the totals row comes
+        # first without copying both balances into every working row.
+        rows = db.execute(
+            """SELECT NULL AS client,NULL AS oid,position,cash FROM totals
+               UNION ALL
+               SELECT client,oid,leaves,price FROM orders WHERE leaves!=0
+               ORDER BY client"""
+        )
+        client, _, position, cash = next(rows)
+        if client is not None:
+            raise ValueError("missing account totals")
+        return dict(position=position, cash=cash, working=[list(row) for row in rows])
 
     def reconcile(self, cut, now, oms, venue):
         """Independent normalized snapshots include a verified complete watermark."""
