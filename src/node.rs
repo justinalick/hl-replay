@@ -1529,7 +1529,7 @@ impl NodeReader {
     /// Read diffs and fills (both `--batch-by-block`). Each selected diff
     /// block needs one matching fills line, even when its events are empty.
     /// Both streams are read through EOF to detect late repeats. A cut-off
-    /// final line beyond the window is ignored during this tail check.
+    /// final line beyond the window is ignored only if it has no newline.
     /// For files with rewinds, use [`crate::check::WindowReader`] first.
     ///
     /// # Errors
@@ -1562,17 +1562,18 @@ impl NodeReader {
             .map(|c| State::new(Cow::Borrowed(c), self.has_status_lines()))
             .collect();
         let n = states.len();
-        let mut fills = fills.lines().enumerate();
+        let mut fills = raw_lines(fills).enumerate();
         let mut fline = String::new();
         let mut pending: Option<(usize, u64)> = None;
         let mut prev_block: Option<u64> = None;
-        let mut diffs = diffs.lines().enumerate();
+        let mut diffs = raw_lines(diffs).enumerate();
         for (i, line) in diffs.by_ref() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
-            let l: Line<DiffEv> = live_diffs(&line).map_err(|e| rec("diffs", i + 1, e))?;
+            let l: Line<DiffEv> = live_diffs(line.trim_end_matches(['\r', '\n']))
+                .map_err(|e| rec("diffs", i + 1, e))?;
             let b = l.block_number;
             if let Some(prev) = prev_block {
                 if prev.checked_add(1) != Some(b) {
@@ -1700,6 +1701,19 @@ impl NodeReader {
     }
 }
 
+/// Keep the delimiter so the tail check can tell a cut-off write from
+/// a finished line containing incomplete JSON.
+fn raw_lines(mut input: impl BufRead) -> impl Iterator<Item = std::io::Result<String>> {
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(Ok(line)),
+            Err(e) => Some(Err(e)),
+        }
+    })
+}
+
 /// Inspect only the height on remaining lines, without decoding events.
 fn reject_rewinds(
     stream: &'static str,
@@ -1719,7 +1733,7 @@ fn reject_rewinds(
         }
         let Height { block_number } = match serde_json::from_str(&line) {
             Ok(h) => h,
-            Err(e) if e.is_eof() && lines.peek().is_none() => break,
+            Err(e) if e.is_eof() && !line.ends_with('\n') && lines.peek().is_none() => break,
             Err(e) => return Err(rec(stream, i + 1, e)),
         };
         if (first..=last).contains(&block_number) {
