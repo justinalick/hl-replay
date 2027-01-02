@@ -21,7 +21,7 @@ use hyperghost::delays::{Action, Delays, Sample};
 use hyperghost::hftbacktest;
 use hyperghost::node::{self, NodeReader, PaidTaker, ranked_takers};
 use hyperghost::oxford;
-use hyperghost::oxford::hours::{Carried, Edges, older_orders};
+use hyperghost::oxford::hours::{Carried, Edges, older_orders, reachable_windows};
 use hyperghost::reconcile::replay_oxford;
 use hyperghost::replay::{Replay, ReplayConfig, next_block};
 use hyperghost::sim::{
@@ -229,7 +229,7 @@ impl OxfordHours {
     /// How many windows from `i` on can be one run as far as the orders at
     /// their edges tell. Loading them can still find that fewer can.
     fn reach(&self, i: usize) -> usize {
-        older_orders(&self.readable(i)).1
+        reachable_windows(&self.readable(i))
     }
 
     /// Load and reconcile window `i`. Without `before` it starts a run, with
@@ -259,10 +259,12 @@ impl OxfordHours {
             .transpose()?;
         py.detach(|| {
             let f = read_oxford(path, &self.coin, self.scale)?;
-            let mut windows = self.readable(i);
-            windows.truncate(count);
             let later = match carried {
-                None => older_orders(&windows).0,
+                None => {
+                    let mut windows = self.readable(i);
+                    windows.truncate(count);
+                    older_orders(&windows).0
+                }
                 Some(_) => oxford::Later::default(),
             };
             let mut joined =
