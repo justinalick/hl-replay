@@ -4679,39 +4679,6 @@ mod seek_tests {
     }
 
     #[test]
-    fn startup_does_not_sample_historical_hours_as_live_latency() {
-        let tmp = tempfile::tempdir().unwrap();
-        let day = tmp.path().join("20270101");
-        std::fs::create_dir(&day).unwrap();
-        let record = |h| {
-            format!(r#"{{"block_time":"2027-01-01T09:59:59","block_number":{h},"events":[]}}"#)
-                + "\n"
-        };
-        for hour in 9..=11 {
-            std::fs::write(day.join(hour.to_string()), record(hour + 100)).unwrap();
-        }
-        let mut tail = Tail::new(Stream::Fills, tmp.path().to_owned());
-        tail.seek(109).unwrap();
-        let mut trouble = vec![];
-        // A recent listing must not hide an already published successor.
-        tail.last_list = Some(Instant::now());
-        for height in 109..=111 {
-            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-                .unwrap();
-            let got = tail.pop().unwrap();
-            assert_eq!(got.block, height);
-            assert!(!got.fresh, "old block {height} sampled as a live arrival");
-        }
-        // The first hour published after draining the archive is live.
-        std::fs::write(day.join("12"), record(112)).unwrap();
-        tail.last_list = None;
-        tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-            .unwrap();
-        assert!(tail.pop().unwrap().fresh);
-        assert!(trouble.is_empty());
-    }
-
-    #[test]
     fn line_before_lands_just_before_the_block() {
         use std::fmt::Write as _;
         let p = std::env::temp_dir().join(format!("hyperghost-seek-{}", std::process::id()));
@@ -4772,6 +4739,39 @@ mod seek_tests {
         tail.poll(usize::MAX, true, &mut vec![], &mut trouble)
             .unwrap();
         assert_eq!(tail.pop().unwrap().block, 111);
+        assert!(trouble.is_empty());
+    }
+
+    #[test]
+    fn startup_does_not_sample_historical_hours_as_live_latency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = tmp.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let record = |h| {
+            format!(r#"{{"block_time":"2027-01-01T09:59:59","block_number":{h},"events":[]}}"#)
+                + "\n"
+        };
+        for hour in 9..=11 {
+            std::fs::write(day.join(hour.to_string()), record(hour + 100)).unwrap();
+        }
+        let mut tail = Tail::new(Stream::Fills, tmp.path().to_owned());
+        tail.seek(109).unwrap();
+        let mut trouble = vec![];
+        // A recent listing must not hide an already published successor.
+        tail.last_list = Some(Instant::now());
+        for height in 109..=111 {
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            let got = tail.pop().unwrap();
+            assert_eq!(got.block, height);
+            assert!(!got.fresh, "old block {height} sampled as a live arrival");
+        }
+        // The first hour published after draining the archive is live.
+        std::fs::write(day.join("12"), record(112)).unwrap();
+        tail.last_list = None;
+        tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+            .unwrap();
+        assert!(tail.pop().unwrap().fresh);
         assert!(trouble.is_empty());
     }
 
