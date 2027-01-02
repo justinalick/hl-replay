@@ -1,6 +1,7 @@
 """Ordinal window indices and matching books alone cannot prove continuity."""
 
 import gzip
+import json
 from datetime import timedelta
 
 import pytest
@@ -43,6 +44,12 @@ def groups(tmp_path_factory, pieces):  # noqa: F811
         (dest / dst).mkdir()
         for k in old:
             (dest / "later" / src / old[k]).rename(dest / dst / new[k])
+        path = dest / dst / new["manifest"]
+        manifest = json.loads(path.read_text())
+        manifest["hour"] = i + 3
+        for k in _july2026._KINDS:
+            manifest[k]["file"] = new[k]
+        path.write_text(json.dumps(manifest))
     _july2026._note(dest, "BTC", T0 + timedelta(hours=2)).write_text('{"reason":"unavailable"}')
     first, second = [list(s) for s in data.july_2026_stretches("BTC", FIRST, 5, dest=dest)]
     assert len(first) == len(second) == 2
