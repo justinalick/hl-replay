@@ -244,6 +244,8 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
         if pos and mids[i] is None:
             raise ValueError(f"no mid at block {i}: cannot mark the position")
         value = cash + (pos * mids[i] if pos else 0.0) - charged
+    if upcoming is not None:
+        raise ValueError("fill block out of order or outside the simulation window")
     out[key] += value - before
     # The path is rebuilt here from the fills: it must end where the simulator did.
     net = _net(sim)
