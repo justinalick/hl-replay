@@ -93,8 +93,9 @@ def _fees_by_block(sim):
     def add(block, fee):
         out[block] = out.get(block, 0.0) + fee
 
-    for b, px, sz, liq in zip(f["block"], f["px"], f["sz"], f["liquidity"]):
-        add(b, px * sz * (o["maker_fee"] if liq == "maker" else o["taker_fee"]))
+    if o["maker_fee"] or o["taker_fee"]:
+        for b, px, sz, liq in zip(f["block"], f["px"], f["sz"], f["liquidity"]):
+            add(b, px * sz * (o["maker_fee"] if liq == "maker" else o["taker_fee"]))
 
     def spread(total, shares):
         whole = sum(w for _, w in shares)
