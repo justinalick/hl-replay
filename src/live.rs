@@ -1209,26 +1209,31 @@ fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// Read the `block_number` of the line starting at `at`, if it is there.
 fn block_at(f: &mut File, at: u64) -> io::Result<Option<u64>> {
-    let mut head = [0u8; 256];
+    #[derive(Deserialize)]
+    struct Height {
+        block_number: u64,
+    }
+
+    let mut buf = [0u8; 256];
     f.seek(io::SeekFrom::Start(at))?;
-    let n = f.read(&mut head)?;
-    let head = &head[..n];
-    let key = b"\"block_number\":";
-    let Some(i) = head.windows(key.len()).position(|w| w == key) else {
+    let n = f.read(&mut buf)?;
+    let n = memchr::memchr(b'\n', &buf[..n]).unwrap_or(n);
+    let key = br#""block_number""#;
+    let Some(i) = memchr::memmem::find(&buf[..n], key) else {
         return Ok(None);
     };
-    let digits: Vec<u8> = head[i + key.len()..]
-        .iter()
-        .copied()
-        .skip_while(u8::is_ascii_whitespace)
-        .take_while(u8::is_ascii_digit)
-        .collect();
-    if i + key.len() + digits.len() >= n {
-        return Ok(None); // cut off
-    }
-    Ok(std::str::from_utf8(&digits)
+    // Require a complete field within this line. A digit at the end of
+    // the probe can be just the start of a much larger height.
+    let start = i + key.len();
+    let Some(end) = memchr::memchr2(b',', b'}', &buf[start..n]) else {
+        return Ok(None);
+    };
+    // Close the object at the field. A nested height leaves its parent
+    // unclosed, so it cannot advance the lower bound past a wanted block.
+    buf[start + end] = b'}';
+    Ok(serde_json::from_slice::<Height>(&buf[..=start + end])
         .ok()
-        .and_then(|d| d.parse().ok()))
+        .map(|h| h.block_number))
 }
 
 /// The start of the first line at or after `from_byte`, before `end`.
@@ -4671,6 +4676,42 @@ mod seek_tests {
         }
         assert_eq!(heights, [123_459, 123_460]);
         assert_eq!(live.health(), &Health::Serving { verified: 123_458 });
+    }
+
+    #[test]
+    fn seek_never_skips_the_requested_block_on_an_ambiguous_prefix() {
+        use std::fmt::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("7");
+        // A probe must not borrow the next record's height.
+        std::fs::write(&path, b" \n{\"block_number\":123456}\n").unwrap();
+        assert_eq!(block_at(&mut File::open(&path).unwrap(), 0).unwrap(), None);
+        // Leave only the first two digits inside the 256-byte probe.
+        let key = r#""block_number": "#;
+        let cut = format!(r#"{{"pad":"{}",{key}"#, "x".repeat(254 - key.len() - 10));
+        assert_eq!(cut.len(), 254);
+        for prefix in [r#"{"meta":{"block_number":1},"block_number":"#, &cut] {
+            let mut text = String::new();
+            let pad = "x".repeat(1024);
+            for b in 123_457..123_457 + 2_048 {
+                writeln!(
+                    text,
+                    r#"{prefix}{b},"block_time":"t","events":[],"extra":"{pad}"}}"#
+                )
+                .unwrap();
+            }
+            std::fs::write(&path, &text).unwrap();
+            let mut file = File::open(&path).unwrap();
+            let mut state = 20_270_102_u32;
+            for _ in 0..64 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let from = 123_457 + u64::from(state % 2048);
+                let at = line_before(&mut file, from).unwrap();
+                let record = text[usize::try_from(at).unwrap()..].lines().next().unwrap();
+                let height = head(record.as_bytes()).unwrap().0;
+                assert!(height <= from, "wanted {from}, landed on {height}");
+            }
+        }
     }
 
     #[test]
