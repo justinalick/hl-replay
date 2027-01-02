@@ -1367,6 +1367,11 @@ fn action_id(value: &Bound<'_, PyAny>) -> PyResult<u32> {
 
 #[pymethods]
 impl Context {
+    /// Accepted order lots and the size divisor for this callback.
+    fn _size_units(&self, size: f64) -> PyResult<(u64, f64)> {
+        Ok((units(size, self.sz_div, "size")?, self.sz_div))
+    }
+
     /// Submit an order: side "bid" or "ask", price and size in coin units,
     /// tif "alo", "gtc" or "ioc". Returns its order id.
     #[pyo3(signature = (side, px, sz, tif = "alo"))]
