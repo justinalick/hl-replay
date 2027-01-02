@@ -181,6 +181,8 @@ class Feed:
                 raise ValueError(f"a replay feed must cover one market: {market} then {r._coin}")
             market = r._coin
             bounds = r._session.node_bounds
+            if bounds is None:
+                bounds = getattr(r, "_joined_bounds", None)
             seed, stop = bounds if bounds is not None else (None, None)
             if i and seed != end:
                 raise ValueError("a replay feed needs consecutive windows meeting at a common checkpoint")
