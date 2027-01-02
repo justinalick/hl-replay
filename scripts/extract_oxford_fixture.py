@@ -378,6 +378,9 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
         chunk = p.stdout.read(CHUNK)
         if not chunk and not gz.eof:
             sys.exit("diffs: gzip member is truncated")
+        if not chunk and gz.remaining:
+            # A partial transfer cannot delimit an unterminated record.
+            sys.exit(f"diffs: short read, missing {gz.remaining} bytes")
         if not chunk:
             if not buf:
                 sys.exit("diff stream ended before the window was covered")
