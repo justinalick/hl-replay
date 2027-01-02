@@ -1,6 +1,7 @@
 """All timing in ns. A failed check requires explicit reseeding."""
 
 from dataclasses import dataclass
+from threading import Lock
 
 from .strategy import Frame, integer
 
@@ -23,6 +24,11 @@ class Reference:
 
 class Health:
     def __init__(self, instrument, age, silence, max_blocks, tolerance, sync_age, stop):
+        # Different journal connections can hand off this same reader.
+        # Serialize writer claims with stale cleanup. The feed producer
+        # still serializes observe, fail and reseed with desk calls.
+        self._handoff = Lock()
+        self._last_writer = None
         self.instrument = instrument
         self.age = integer(age, 1)
         self.silence = integer(silence, 1)

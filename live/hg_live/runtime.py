@@ -28,6 +28,11 @@ class Shadow:
             or health.instrument.symbol != self.j.market
         ):
             raise ValueError("incompatible services")
+        # Claim the shared reader before the first clock sample. A desk
+        # constructed late for a retired epoch must not take it back.
+        with self.j.lock, self.health._handoff:
+            if self._active(self.j.db):
+                self.health._last_writer = (self.j.database, self.epoch)
 
     def _active(self, db):
         return db.execute(
@@ -40,8 +45,14 @@ class Shadow:
         except BaseException as exc:
             # A delayed writer may still reference a reader that has
             # explicitly reseeded since it last held account authority.
-            if self.health.epoch == self._health_epoch:
-                self.health.frame = None
+            # Even without a reader reset, a newer writer may have
+            # already claimed the reader for its own decisions.
+            with self.health._handoff:
+                if (
+                    self.health.epoch == self._health_epoch
+                    and self.health._last_writer in (None, (self.j.database, self.epoch))
+                ):
+                    self.health.frame = None
             with self.j.tx() as db:
                 if self._active(db):
                     self.health.frame = None
@@ -56,9 +67,11 @@ class Shadow:
         clock, ref = self.clock()
         with self.j.tx() as db:
             self._require_owner(db)
-            self._health_epoch = self.health.epoch
-            # Let run() stop only this epoch after rollback.
-            frame = self.health._validate(clock, ref)
+            with self.health._handoff:
+                self._health_epoch = self.health.epoch
+                # Let run() stop only this epoch after rollback.
+                frame = self.health._validate(clock, ref)
+                self.health._last_writer = (self.j.database, self.epoch)
             snap = self.book.snapshot(db)
             verified = db.execute("SELECT verified_ns FROM totals").fetchone()[0]
             version = db.execute("SELECT version FROM control").fetchone()[0]
