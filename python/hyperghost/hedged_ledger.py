@@ -48,6 +48,8 @@ class Ledger:
         self._posted = {}
         self.series = []
         self._last = -1
+        self._valuation = None
+        self._marking = None
         for account, value in opening.items():
             self.cash[_account(account)]["capital"] = _d(value)
 
@@ -61,6 +63,22 @@ class Ledger:
             return False
         if ns < self._last or (self.series and ns <= self.series[-1].ns):
             raise ValueError("closed accounting period")
+        if self._valuation is not None:
+            cutoff, valued = self._valuation
+            # Callbacks may still post to a later account. Keep the active
+            # iterators stable and never revise a value already read.
+            if (
+                ns > cutoff
+                or any(a in valued or a not in self.cash for a, _, _ in entries)
+                or (
+                    self._marking is not None
+                    and any(
+                        i[:2] == self._marking or i not in self.positions
+                        for i, _ in positions
+                    )
+                )
+            ):
+                raise ValueError("posting conflicts with active snapshot")
         # Resolve keys and decimal arithmetic for every leg before publishing
         # any of them. A failed posting can then be retried under the same key.
         cash = {}
@@ -138,15 +156,27 @@ class Ledger:
         )
 
     def snapshot(self, ns, marks, fx):
-        """Provide fresh marks and reporting units per currency. No forward filling."""
+        """Provide fresh marks and reporting units per currency. No forward filling.
+
+        Price callbacks cannot revise valued accounts or positions, add keys
+        during iteration, post future events or nest snapshots.
+        """
         if (
-            type(ns) is not int
+            self._valuation is not None
+            or type(ns) is not int
             or ns < 0
             or ns < self._last
             or (self.series and ns <= self.series[-1].ns)
         ):
             raise ValueError("snapshot chronology")
         accounts = {}
+        self._valuation = ns, accounts
+        try:
+            return self._snapshot(ns, marks, fx, accounts)
+        finally:
+            self._valuation = self._marking = None
+
+    def _snapshot(self, ns, marks, fx, accounts):
         missing = []
         total = Decimal(0)
         # Group once per snapshot, preserving insertion order within each
@@ -174,6 +204,7 @@ class Ledger:
                 if units:
                     grouped[instrument[:2]][instrument] = units
         for account, categories in self.cash.items():
+            self._marking = None
             currency = account[1]
             rate = 1 if currency == self.reporting else fx.get(currency)
             if rate is None:
@@ -183,6 +214,7 @@ class Ledger:
             inventory = Decimal(0)
             positions = {}
             entries = self.positions if grouped is None else grouped.get(account, {})
+            self._marking = account
             for instrument, units in entries.items():
                 if grouped is None and (instrument[:2] != account or not units):
                     continue
