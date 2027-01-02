@@ -454,7 +454,8 @@ impl NodeDir {
             .into_iter()
             .map(|e| e.path())
             .filter(|p| {
-                p.is_file()
+                !staged(p)
+                    && p.is_file()
                     && crate::check::Stream::of_path(Path::new(p.file_name().unwrap_or_default()))
                         .is_none()
                     && !crate::priority::is_replica_cmds(p)
@@ -672,6 +673,13 @@ impl Source for NodeDir {
     }
 }
 
+/// As in live discovery, the node's files become visible on rename.
+/// Explicit paths still work, including those provided to `NodeFiles`.
+pub(crate) fn staged(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".tmp"))
+}
+
 pub(crate) fn hour_number(path: &Path) -> Option<u32> {
     path.file_name()?.to_str()?.split('.').next()?.parse().ok()
 }
@@ -692,6 +700,7 @@ fn hourly_files(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .map(|e| e.path())
+            .filter(|p| !staged(p))
             .filter_map(|p| Some((hour_number(&p)?, p)))
             .collect();
         hours.sort();
@@ -742,6 +751,76 @@ impl Source for OxfordFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recording_with_staging_files() -> (tempfile::TempDir, NodeDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let node = NodeDir::new(tmp.path(), tmp.path().join("ck"));
+        std::fs::create_dir(&node.checkpoints).unwrap();
+        for name in ["123456.json", "123457.json", "123458.json.tmp"] {
+            std::fs::write(node.checkpoints.join(name), r#"[["SOL",[[],[]]]]"#).unwrap();
+        }
+        for stream in ["fills", "raw_book_diffs"] {
+            let day = node
+                .root
+                .join(format!("node_{stream}_by_block/hourly/20270101"));
+            std::fs::create_dir_all(&day).unwrap();
+            for (name, h) in [("9", 123_457), ("10.tmp", 123_458)] {
+                let line = format!(
+                    r#"{{"block_time":"2027-01-01T09:59:59","block_number":{h},"events":[]}}"#
+                );
+                std::fs::write(day.join(name), line + "\n").unwrap();
+            }
+        }
+        (tmp, node)
+    }
+
+    #[test]
+    fn checker_skips_staged_files_only_in_directory_discovery() {
+        let (_tmp, node) = recording_with_staging_files();
+        let found = crate::check::find(&node.root, Some(&node.checkpoints)).unwrap();
+        assert_eq!(found.checkpoints.len(), 2);
+        assert_eq!(found.diffs.len(), 1);
+        assert_eq!(found.fills.len(), 1);
+        let tmp = found.fills[0].with_file_name("10.tmp");
+        assert_eq!(
+            crate::check::find(&tmp, None).unwrap().fills,
+            std::slice::from_ref(&tmp)
+        );
+        let backup = tmp.with_file_name("10.backup");
+        std::fs::rename(&tmp, &backup).unwrap();
+        let checked = crate::check::check_with(&node.root, Some(&node.checkpoints)).unwrap();
+        assert_eq!(checked.checkpoints.len(), 2);
+        assert_eq!(
+            checked.streams.iter().map(|s| s.files.len()).sum::<usize>(),
+            3
+        );
+    }
+
+    #[test]
+    fn directory_skips_staged_hours() {
+        let (_tmp, node) = recording_with_staging_files();
+        let files = node.files(Window::default()).unwrap();
+        assert_eq!(files.diffs.len(), 1);
+        assert_eq!(files.fills.len(), 1);
+        for path in [&files.diffs[0], &files.fills[0]] {
+            std::fs::rename(path.with_file_name("10.tmp"), path.with_file_name("10")).unwrap();
+        }
+        let files = node.files(Window::default()).unwrap();
+        assert_eq!(files.diffs.len(), 2);
+        assert_eq!(files.fills.len(), 2);
+    }
+
+    #[test]
+    fn directory_skips_staged_checkpoints() {
+        let (_tmp, node) = recording_with_staging_files();
+        assert_eq!(node.files(Window::default()).unwrap().checkpoints.len(), 2);
+        std::fs::rename(
+            node.checkpoints.join("123458.json.tmp"),
+            node.checkpoints.join("123458.json"),
+        )
+        .unwrap();
+        assert_eq!(node.files(Window::default()).unwrap().checkpoints.len(), 3);
+    }
 
     #[test]
     fn repeated_markets_keep_their_place_and_scale() {

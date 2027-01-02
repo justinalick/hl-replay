@@ -949,6 +949,8 @@ fn walk_under(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()>
         let path = entry.path();
         if ft.is_dir() {
             walk_under(root, &path, out)?;
+        } else if crate::source::staged(&path) {
+            continue;
         } else if ft.is_file() {
             out.push(path);
         } else if ft.is_symlink() {
