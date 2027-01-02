@@ -397,13 +397,18 @@ class Ledger:
                 ).fetchone()
             )
             revised = False
-            if cut == t[0]:
+            if cut <= t[0]:
                 # A racing projection update invalidates local clearance,
                 # but cannot change what each source reported at this cut.
                 # Compare the two source reports with their own prior values
-                # at this cut, skipping intervening lower watermarks.
+                # at this cut, even if a newer cut has since arrived.
+                # Skip nonmatching canonical prefixes before decoding large
+                # snapshots. Still decode rows with a different key order.
                 for (body,) in db.execute(
-                    "SELECT body FROM events WHERE kind='comparison' ORDER BY seq DESC"
+                    """SELECT body FROM events WHERE kind='comparison'
+                       AND (body NOT GLOB '{"cut":[0-9]*' OR body GLOB ?)
+                       ORDER BY seq DESC""",
+                    (f'{{"cut":{cut},*',),
                 ):
                     prior = json.loads(body)
                     if prior["cut"] == cut:
@@ -413,7 +418,9 @@ class Ledger:
                         )
                         break
                 else:
-                    raise ValueError("missing comparison for watermark")
+                    # A stale cut may arrive for the very first time.
+                    if cut == t[0]:
+                        raise ValueError("missing comparison for watermark")
             db.execute(
                 "UPDATE totals SET watermark=max(watermark,?),verified_ns=?",
                 (cut, now if ok else 0),
