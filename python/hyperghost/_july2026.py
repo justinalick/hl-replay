@@ -304,8 +304,8 @@ def _diffs(blocks, outs, error, issues=None):
     """Write each coin's diffs to its file in ``outs``. Returns the lines
     kept per coin, and the first and last block number read, of any coin."""
     want = {c: b'"coin":"%s"' % c.encode() for c in outs}
-    line = {c: re.compile(rb'\{"block_number":\d+,"block_time":"[^"\n]+","user":"0x[0-9a-fA-F]+",("oid":\d+,' + w
-                          + rb",[^\n]*\n)") for c, w in want.items()}
+    line = re.compile(rb'\{"block_number":\d+,"block_time":"[^"\n]+","user":"0x[0-9a-fA-F]+",'
+                      rb'("oid":\d+,"coin":"(' + b"|".join(re.escape(c.encode()) for c in outs) + rb')",[^\n]*\n)')
     n, first, last = dict.fromkeys(outs, 0), None, None
     for text in blocks:
         # Many diffs can share a block, but a restart can repeat an earlier
@@ -319,9 +319,13 @@ def _diffs(blocks, outs, error, issues=None):
                             "was restarted. Pick another hour, or fewer minutes")
             first = number if first is None else first
             last = number
-        rows = text.splitlines(keepends=True)
+        # Match each row once across all requested markets. Keep the
+        # independent counts below to catch unrecognized layouts.
+        rows = {c.encode(): [] for c in outs}
+        for match in filter(None, map(line.match, text.splitlines(keepends=True))):
+            rows[match[2]].append(b"{" + match[1])
         for coin, out in outs.items():
-            kept = [b"{" + ln[1] for ln in map(line[coin].match, rows) if ln]
+            kept = rows[coin.encode()]
             if len(kept) != text.count(want[coin]):
                 problem = error(f"a {coin} book diff is not in the dataset's layout")
                 if issues is None:
