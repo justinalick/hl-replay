@@ -31,22 +31,25 @@ pub(super) fn series(session: &Session, options: &str, blocks: Vec<u64>) -> PyRe
     ordered.sort_by_key(|&(_, height)| height);
     let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
     let mut stamp = None;
+    let mut value = serde_json::Value::Null;
     let mut reports = Vec::new();
     let mut indices = vec![0; ordered.len()];
     for group in ordered.chunk_by(|a, b| a.1 == b.1) {
         let target = group[0].1;
-        // Only coin-active blocks have events. Keep the last included stamp
-        // through silent heights, even at the end of the verified window.
-        stamp = advance_through_unverified(&mut replay, At::Block(target))
-            .map_err(|e| super::err(format!("block {target}: {e}")))?
-            .or(stamp);
-        let mut value = cost_value(replay.book(), session.scale, &request, stamp)
-            .map_err(|e| PyValueError::new_err(format!("block {target}: {e}")))?;
+        let advanced = advance_through_unverified(&mut replay, At::Block(target))
+            .map_err(|e| super::err(format!("block {target}: {e}")))?;
+        // A quiet height changes only the requested height and event age.
+        // Reprice on any advance, even one with the same timestamp.
+        if value.is_null() || advanced.is_some() {
+            stamp = advanced;
+            value = cost_value(replay.book(), session.scale, &request, stamp)
+                .map_err(|e| PyValueError::new_err(format!("block {target}: {e}")))?;
+            value["seed_height"] = json!(seed);
+            value["verified_to"] = json!(verified_to);
+            value["seeded"] = json!(stamp.is_none());
+        }
         value["requested_block"] = json!(target);
-        value["seed_height"] = json!(seed);
-        value["verified_to"] = json!(verified_to);
         value["event_age_blocks"] = json!(stamp.and_then(|s| s.height).map(|h| target - h));
-        value["seeded"] = json!(stamp.is_none());
 
         // Encode each distinct height once. A repeated request needs only
         // the report index, and each decoded row remains independent.
