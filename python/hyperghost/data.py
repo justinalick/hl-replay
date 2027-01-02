@@ -782,6 +782,7 @@ def fetch_node(
         "fills": by["fills"],
         "statuses": by["statuses"] or None,
         "checkpoints": [str(out / f["path"]) for f in files if f["stream"] == "checkpoint"],
+        "heights": [f["height"] for f in files if f["stream"] == "checkpoint"],
         "coin": market,
         "sz_decimals": m["sz_decimals"],
     }
@@ -799,13 +800,17 @@ def node_segments(paths: dict):
     import hyperghost
 
     diffs, fills, cks = paths["diffs"], paths["fills"], paths["checkpoints"]
+    heights = paths.get("heights")
+    if heights is not None and len(heights) != len(cks):
+        raise ValueError("give one height per checkpoint")
     statuses = paths.get("statuses")
     if not (len(diffs) == len(fills) == len(cks) - 1) or (statuses and len(statuses) != len(diffs)):
         raise ValueError("paths must hold one diffs, fills (and statuses) file per interval and one "
                          "checkpoint more, as fetch_node returns them")
     for i in range(len(diffs)):
         yield hyperghost.NodeReplay(diffs[i], fills[i], cks[i:i + 2], paths["coin"], paths["sz_decimals"],
-                                   statuses=statuses[i] if statuses else None)
+                                   statuses=statuses[i] if statuses else None,
+                                   heights=heights[i:i + 2] if heights is not None else None)
 
 
 class _Source:

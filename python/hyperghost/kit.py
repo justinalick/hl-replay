@@ -444,6 +444,9 @@ def _archive_paths(d, blocks=None):
              "fills": [str(d / by["fills"][i]["path"]) for i in keep],
              "statuses": [str(d / by["statuses"][i]["path"]) for i in keep] if by["statuses"] else None,
              "checkpoints": [str(d / f["path"]) for f in by["checkpoint"][keep[0]:keep[-1] + 2]]}
+    checkpoints = by["checkpoint"][keep[0]:keep[-1] + 2]
+    if all("height" in f for f in checkpoints):
+        paths["heights"] = [f["height"] for f in checkpoints]
     first, last = by["diffs"][keep[0]]["from"], by["diffs"][keep[-1]]["to"]
     return {**m, "from_block": first, "to_block": last}, paths
 
