@@ -820,6 +820,7 @@ class Simulation:
 
     def __init__(self, raw: dict, assumptions: dict | None = None) -> None:
         self.fills = pl.DataFrame(raw["fills"])
+        self._large_fills = raw.get("_large_fills")
         self.orders = pl.DataFrame(raw["orders"])
         self.pnl: dict = dict(raw["pnl"])
         if "risk" in raw:
