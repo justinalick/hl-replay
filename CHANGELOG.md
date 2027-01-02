@@ -165,7 +165,7 @@
 
 ### Breaking
 
-- Hedge ledger postings, valuations and attribution retain small amounts under narrow decimal precision. Explicit rounding traps still apply. Untrapped overflow now uses at least the default exponent range and raises if still out of range. Price callbacks cannot post future events, revise already valued accounts or positions, add keys during iteration or nest snapshots.
+- Hedge ledger postings, valuations and attribution retain small amounts under narrow decimal precision. Explicit rounding traps still apply. Untrapped overflow now uses at least the default exponent range and raises if still out of range. Inexact underflow beyond the working range also raises. Price callbacks cannot post future events, revise already valued accounts or positions, add keys during iteration or nest snapshots.
 - Portfolio cancellations reject Boolean order IDs. Margin admission and history reflect withdrawals during mark lookups. Stress uses shocked prices for custom price sources as well as ordinary marks.
 - Live snapshots read balances and working orders together. Revised evidence at an older reconciliation cut and taker fills linked to post-only reservations now trigger a dispute.
 - Live probes reject boolean prices and sizes, as simulated submissions do. Live shadow journals validate depth and serializability before placing probes. Parity accepts the live side aliases and treats zero latency as one chain block. An obsolete writer no longer clears a quote claimed by its successor.
