@@ -58,6 +58,7 @@ use std::path::{Path, PathBuf};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -344,10 +345,28 @@ struct CoinOf<'a> {
     coin: &'a str,
 }
 
+// Keep the field order of node::StatusEv and node::StatusOrder for
+// positional arrays. Object inputs only need to supply the order coin.
 #[derive(Deserialize)]
 struct StatusOf<'a> {
+    #[serde(default, rename = "status")]
+    _status: IgnoredAny,
     #[serde(borrow)]
-    order: CoinOf<'a>,
+    order: StatusOrderOf<'a>,
+}
+
+#[derive(Deserialize)]
+struct StatusOrderOf<'a> {
+    #[serde(default, rename = "cloid")]
+    _cloid: IgnoredAny,
+    #[serde(borrow)]
+    coin: &'a str,
+    #[serde(default, rename = "oid")]
+    _oid: IgnoredAny,
+    #[serde(default, rename = "tif")]
+    _tif: IgnoredAny,
+    #[serde(default, rename = "reduceOnly")]
+    _reduce_only: IgnoredAny,
 }
 
 /// The coin an event of stream `s` belongs to.
@@ -356,6 +375,14 @@ fn coin_of<'a>(s: Stream, ev: &'a RawValue) -> Result<&'a str, serde_json::Error
         Stream::Diffs => serde_json::from_str::<CoinOf<'a>>(ev.get()).map(|c| c.coin),
         Stream::Fills => {
             serde_json::from_str::<(&'a RawValue, CoinOf<'a>)>(ev.get()).map(|(_, c)| c.coin)
+        }
+        // Like the node reader, try [user, status] before a positional
+        // bare [status, order]. Ordinary objects keep the direct path.
+        Stream::Statuses if ev.get().starts_with('[') => {
+            serde_json::from_str::<(IgnoredAny, StatusOf<'a>)>(ev.get())
+                .map(|(_, s)| s)
+                .or_else(|_| serde_json::from_str::<StatusOf<'a>>(ev.get()))
+                .map(|s| s.order.coin)
         }
         Stream::Statuses => serde_json::from_str::<StatusOf<'a>>(ev.get()).map(|s| s.order.coin),
     }
