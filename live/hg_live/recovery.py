@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import zip_longest
 
 from .journal import Journal, encode
-from .ledger import Ledger
+from .ledger import Ledger, check_post_only
 from .strategy import Intent, integer
 from .watchdog import Watchdog
 
@@ -122,6 +122,12 @@ def replay_account(account, db):
                 if table not in TABLES:
                     raise ValueError("checkpoint schema")
                 copy.execute(f"DELETE FROM {table}")
+                if table == "trades":
+                    # Legacy checkpoints can contain fills applied before
+                    # the post-only check. Orphans still await binding.
+                    for _, _, body, applied in rows:
+                        if applied:
+                            check_post_only(json.loads(body))
                 if rows:
                     markers = ",".join("?" for _ in rows[0])
                     copy.executemany(f"INSERT INTO {table} VALUES({markers})", rows)
