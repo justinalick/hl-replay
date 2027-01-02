@@ -4470,10 +4470,10 @@ mod tests {
         let mut notes = Vec::new();
         // Advance the request clock without sleeping. Periodic work is due,
         // but the first retry must wait ten seconds.
-        live.last_snapshot = Some(Instant::now() - Duration::from_secs(3));
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(3));
         live.ask_info_server(&mut notes);
         assert!(live.snapshot_job.is_none());
-        live.last_snapshot = Some(Instant::now() - Duration::from_secs(12));
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(12));
         live.ask_info_server(&mut notes);
         assert!(live.snapshot_job.is_some());
         let start = Instant::now();
@@ -4485,7 +4485,7 @@ mod tests {
         assert_eq!(live.snapshot_fails, 2);
         live.head = Some(123_456);
         live.snapshot_now = true;
-        live.last_snapshot = Some(Instant::now() - Duration::from_secs(12));
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(12));
         live.ask_info_server(&mut notes);
         assert!(live.snapshot_job.is_none());
         // After recovery the configured short interval applies again.
