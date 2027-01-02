@@ -500,6 +500,10 @@ _PREFLIGHT_BYTES = 128 * 1024 * 1024
 
 
 def _prepared_report(item, role):
+    if "july_revision" in item:
+        market, lo, hi = item["bounds"]
+        return {"label": item["window"].get("label"), "role": role, "market": market,
+                "seed_block": lo, "to_block": hi, "files_sha256": item["july_revision"][0]}
     if "archive_report" in item:
         return {**item["archive_report"], "role": role}
     return _resolved(item["window"], role, bounds=item["bounds"])
@@ -513,6 +517,9 @@ def _prepare(spec, budget):
         bounds = m["market"], m["from_block"] - 1, m["to_block"]
         report = _resolved(spec, None, bounds=bounds, archive=(m, paths))
         return {"window": spec, "bounds": bounds, "replay": paths, "archive_report": report}, budget
+    if "july_2026" in spec and _source(spec) == "july_2026":
+        bounds, revision = _hours.prepare(spec)
+        return {"window": spec, "bounds": bounds, "july_revision": revision}, budget
     if "paths" not in spec and "fixture" not in spec:
         return {"window": spec, "bounds": _bounds(spec)}, budget
     replay = _load(spec)
