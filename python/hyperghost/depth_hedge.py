@@ -57,13 +57,22 @@ class Depth:
         if self.bids and self.asks and max(self.bids) >= min(self.asks):
             raise ValueError("crossed snapshot")
 
+    def _snapshot(self):
+        # Construction already validated the integer keys and sizes.
+        # Copy those maps without another Python scan of every level.
+        result = object.__new__(Depth)
+        object.__setattr__(result, "bids", self.bids.copy())
+        object.__setattr__(result, "asks", self.asks.copy())
+        object.__setattr__(result, "complete", self.complete)
+        return result
+
     def events(self, name, exch_ns, recv_ns):
         # Direct exchange drivers can reserve liquidity on the received
         # tick while an IOC is in flight. Isolate the private price maps
         # even when event_replay.run is not copying the event stream.
-        private = Depth(self.bids, self.asks, self.complete)
+        private = self._snapshot()
         # The same observation can be published again at a later time.
-        received = Depth(self.bids, self.asks, self.complete)
+        received = self._snapshot()
         return (
             Event("depth", name, exch_ns, private, exch_ns),
             Event("tick", name, recv_ns, received, exch_ns),
