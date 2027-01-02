@@ -13,6 +13,7 @@ author's node wrote them, and on busy days it was late.
     index_july_2026.py WORKDIR --write    # and writes the index
 """
 
+import http.client
 import json
 import lzma
 import re
@@ -65,6 +66,9 @@ def get(name, byte_range=None):
                 if length is not None and (not length.strip().isdigit() or int(length) != size):
                     raise SystemExit(f"{name}: expected {size} bytes, got Content-Length {length!r}")
                 body = r.read(size + 1)
+                # A bounded HTTPResponse.read returns partial data on premature EOF.
+                if len(body) < size:
+                    raise http.client.IncompleteRead(body, size - len(body))
                 if len(body) != size:
                     raise SystemExit(f"{name}: got {len(body)} bytes for range {first}-{last}")
                 return body
