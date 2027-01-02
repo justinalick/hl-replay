@@ -155,28 +155,51 @@ def hour_files(rec: Path, stream: str):
     return sorted(rec.glob(f"{stream}_*.jsonl.zst"), key=key)
 
 
+# Standard node header. Fall back to parsing other layouts in full.
+_BLOCK_HEADER = re.compile(
+    rb'^\{\s*"local_time":\s*"[^"\\]*",\s*"block_time":\s*"[^"\\]*",\s*"block_number":\s*(\d+)\s*,'
+)
+
+
 def lines(rec, stream, lo, hi):
     """Yield parsed lines with lo < block_number <= hi, in order, once each."""
     last = lo
+    stamps = bytearray()
     for f in hour_files(rec, stream):
         p = subprocess.Popen(["zstd", "-dcq", str(f)], stdout=subprocess.PIPE)
         try:
             for raw in p.stdout:
-                d = json.loads(raw)
-                b = d["block_number"]
-                if b <= last:
+                header = _BLOCK_HEADER.match(raw)
+                if header and not lo < int(header[1]) <= hi and raw.endswith(b"\n"):
                     continue
-                if b > hi:
-                    break
+                try:
+                    d = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    # A snapshot of a live hour can end mid-write. Only a
+                    # trailing fragment after the requested window is optional.
+                    if last == hi and not raw.endswith(b"\n"):
+                        continue
+                    raise SystemExit(f"{f.name}: incomplete or invalid JSON row") from exc
+                b = d["block_number"]
+                if not lo < b <= hi:
+                    continue
+                # Restart copies can have different local receipt times. Check even
+                # later hour files for rewinds without retaining whole event lists.
+                payload = json.dumps([d["block_time"], d["events"]], sort_keys=True, separators=(",", ":"))
+                stamp = hashlib.sha256(payload.encode()).digest()
+                if b <= last:
+                    offset = (b - lo - 1) * len(stamp)
+                    if stamps[offset:offset + len(stamp)] != stamp:
+                        raise SystemExit(f"{f.name}: conflicting {stream} copies of block {b}")
+                    continue
                 if b != last + 1:
                     raise SystemExit(f"{f.name}: block {b} follows {last}: a gap, not publishable")
+                stamps.extend(stamp)
                 last = b
                 yield d
         finally:
             p.kill()
             p.wait()
-        if last >= hi:
-            return
     if last != hi:
         raise SystemExit(f"{stream}: the recording stops at block {last}, before {hi}")
 
