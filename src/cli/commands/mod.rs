@@ -1,7 +1,7 @@
 //! Shared report entry points. All input is local.
 // Make short writes and flush failures visible to the caller. A single
 // lock keeps concurrent library calls from interleaving a formatted row.
-fn write_report(args: std::fmt::Arguments<'_>) -> Result<(), String> {
+pub(super) fn write_report(args: std::fmt::Arguments<'_>) -> Result<(), String> {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
     out.write_fmt(args)
