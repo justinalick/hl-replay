@@ -102,6 +102,31 @@ def walk(name, work):
             off += 512 + (size + 511) // 512 * 512
 
 
+def first_timestamp(name, start, size):
+    """Read just the timestamp, even across padded XZ stream boundaries."""
+    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+    prefix = bytearray()
+    padding = 0
+    for offset in range(0, size, 60_000):
+        chunk = get(name, (start + offset, start + min(size, offset + 60_000) - 1))
+        while chunk:
+            if decoder.eof:
+                rest = chunk.lstrip(b"\0")
+                padding += len(chunk) - len(rest)
+                if not rest:
+                    break
+                if padding % 4:
+                    raise SystemExit(f"{name}: invalid XZ padding before timestamp")
+                chunk = rest
+                padding = 0
+                decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+            prefix.extend(decoder.decompress(chunk, max_length=8 - len(prefix)))
+            if len(prefix) == 8:
+                return struct.unpack("<Q", prefix)[0]
+            chunk = decoder.unused_data
+    raise SystemExit(f"{name}: missing first timestamp at {start}")
+
+
 def first_blocks(work, idx, days):
     """`day: [seconds from the hour x 24]`, from the first SOL order status of
     each hour. work/starts.tsv keeps what was read."""
@@ -114,8 +139,7 @@ def first_blocks(work, idx, days):
             at = locate(name, t, idx)
             if at is None:
                 return None
-            head = get(name, (at[0] + 512, at[0] + 512 + min(at[1], 60_000) - 1))
-            ts, = struct.unpack_from("<Q", lzma.LZMADecompressor().decompress(head))
+            ts = first_timestamp(name, at[0] + 512, at[1])
             known[key] = f"{ts / 1e9 - t.timestamp():.1f}"
             with path.open("a", encoding="utf-8", newline="\n") as out:
                 print(key, known[key], sep="\t", file=out)
