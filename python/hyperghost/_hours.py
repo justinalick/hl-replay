@@ -82,10 +82,15 @@ class Stretches:
         self.left_out: list[dict] = []
 
     def __iter__(self):
+        from . import data
+
         self.runs, self.left_out = [], []
         group, why = [], None
         for x in [*self._hours, None]:
             if x is not None and x["paths"]:
+                for kind, path in zip(_july2026._KINDS, x["paths"]):
+                    if data._sha256(path) != x["manifest"][kind].get("sha256"):
+                        raise data.FetchError(f"{path}: SHA-256 differs from the July manifest, fetch this hour again")
                 step = x["manifest"]["first_block"] - group[-1]["manifest"]["last_block"] if group else 1
                 if 0 <= step <= MAX_SEAM_BLOCKS:
                     group.append(x)

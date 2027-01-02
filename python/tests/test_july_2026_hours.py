@@ -2,6 +2,7 @@
 Oxford window cut into pieces that stand in for hours."""
 
 import gzip
+import hashlib
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -65,7 +66,7 @@ def write(dest, pieces, n, skip=(), inside_block=False, spoil=None):
             (dest / folder).mkdir(parents=True, exist_ok=True)
             body = gzip.compress(b"".join(mine), 1)
             (dest / folder / names[kind]).write_bytes(body)
-            manifest[kind] = {"file": names[kind], "sha256": str(hash(body))}
+            manifest[kind] = {"file": names[kind], "sha256": hashlib.sha256(body).hexdigest()}
         if h in skip:
             _july2026._note(dest, "BTC", T0 + timedelta(hours=h)).write_text(json.dumps({"reason": "lost blocks"}))
             continue
