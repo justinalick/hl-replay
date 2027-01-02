@@ -233,7 +233,7 @@ def run(jobs, one_stretch):
     spec = jobs[0]["window"]
     source = stretches(spec)
     current = revision(spec, source._hours)
-    if any(j.get("july_revision", current) != current for j in jobs):
+    if any(j.get("july_revision") != current for j in jobs):
         raise ValueError("July recording changed after preflight, retry with stable inputs")
     parts, about = [], []
     for s in source:
