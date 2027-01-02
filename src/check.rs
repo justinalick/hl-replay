@@ -359,12 +359,8 @@ pub(crate) fn content_hash(time: &[u8], events: &[u8]) -> u64 {
 /// Hash a diff line already decoded by the latency reader. In the node
 /// layout, reuse the raw event bytes without decoding all the events again.
 pub(crate) fn diff_content_hash(line: &[u8]) -> Result<u64, String> {
-    if let Some((_, time, events)) = fast_parts(line) {
-        // An earlier ']' could end the events before another array-valued
-        // field. Let serde locate the exact end in that case.
-        if memchr::memchr(b']', &events[..events.len() - 1]).is_none() {
-            return Ok(content_hash(time, events));
-        }
+    if let Some((_, time, events)) = fast_parts(line).filter(|(_, _, e)| exact_events(e)) {
+        return Ok(content_hash(time, events));
     }
     parse_line(line).map(|(_, hash, _)| hash)
 }
@@ -372,16 +368,27 @@ pub(crate) fn diff_content_hash(line: &[u8]) -> Result<u64, String> {
 /// [`parse_line`]'s block number and hash without parsing the events.
 #[cfg(test)]
 fn fast_head(line: &[u8]) -> Option<(u64, u64)> {
-    let (block, time, events) = fast_parts(line)?;
+    let (block, time, events) = fast_parts(line).filter(|(_, _, e)| exact_events(e))?;
     Some((block, content_hash(time, events)))
+}
+
+/// A later array-valued field can make the final ']' ambiguous. Only
+/// fall back to serde for a possible object key after an array, keeping
+/// nested arrays such as the `[user, fill]` pairs on the fast path.
+fn exact_events(events: &[u8]) -> bool {
+    !memchr::memchr_iter(b']', &events[..events.len() - 1]).any(|i| {
+        events[i + 1..]
+            .trim_ascii_start()
+            .strip_prefix(b",")
+            .is_some_and(|tail| tail.trim_ascii_start().starts_with(b"\""))
+    })
 }
 
 /// A line's block number, block time and events without parsing the
 /// events, for a line in the node's own layout:
 /// `{"local_time":"..","block_time":"..","block_number":N,"events":[..]}`.
 /// `None` for anything else, which the caller then parses in full.
-/// [`content_hash`] of the two slices is [`parse_line`]'s hash, so the two
-/// agree on every line both accept.
+/// Before hashing, check the end of the events with [`exact_events`].
 ///
 /// A window read only needs the height of lines outside the window, and
 /// the height and hash of copies of window blocks. Validating their events
@@ -1710,7 +1717,8 @@ fn scan_lines(
         let line = &lines.cur;
         // The last line of each file is parsed in full: it is the one a
         // cut-off write or a truncated hour leaves damaged.
-        let fast = if last { None } else { fast_parts(line) };
+        let fast = if last { None } else { fast_parts(line) }
+            .filter(|(b, _, events)| !(from..=to).contains(b) || exact_events(events));
         let (b, h) = match fast {
             Some((b, time, events)) => (
                 b,
@@ -2078,6 +2086,7 @@ mod tests {
             br#"{"local_time":"a","block_time":"t","block_number":7,"events": []}"#,
             br#"{"local_time":"a","block_time":"t\"","block_number":7,"events":[]}"#,
             br#"{"local_time":"a","block_time":"t","block_number":7,"events":[],"x":1}"#,
+            br#"{"local_time":"a","block_time":"t","block_number":7,"events":[],"x":[]}"#,
             br#"{"local_time":"a","block_time":"t","block_number":99999999999999999999,"events":[]}"#,
             br#"{"local_time":"a","block_time":"t","block_number":7,"events":[]"#,
             b"",
