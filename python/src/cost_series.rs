@@ -30,33 +30,35 @@ pub(super) fn series(session: &Session, options: &str, blocks: Vec<u64>) -> PyRe
     let mut ordered: Vec<_> = blocks.into_iter().enumerate().collect();
     ordered.sort_by_key(|&(_, height)| height);
     let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
-    let mut stamp = None;
-    let mut value = serde_json::Value::Null;
     let mut reports = Vec::new();
     let mut indices = vec![0; ordered.len()];
-    for group in ordered.chunk_by(|a, b| a.1 == b.1) {
+    let mut groups = ordered.chunk_by(|a, b| a.1 == b.1).peekable();
+    while let Some(mut group) = groups.next() {
         let target = group[0].1;
-        let advanced = advance_through_unverified(&mut replay, At::Block(target))
+        let stamp = advance_through_unverified(&mut replay, At::Block(target))
             .map_err(|e| super::err(format!("block {target}: {e}")))?;
-        // A quiet height changes only the requested height and event age.
-        // Reprice on any advance, even one with the same timestamp.
-        if value.is_null() || advanced.is_some() {
-            stamp = advanced;
-            value = cost_value(replay.book(), session.scale, &request, stamp)
-                .map_err(|e| PyValueError::new_err(format!("block {target}: {e}")))?;
-            value["seed_height"] = json!(seed);
-            value["verified_to"] = json!(verified_to);
-            value["seeded"] = json!(stamp.is_none());
-        }
-        value["requested_block"] = json!(target);
-        value["event_age_blocks"] = json!(stamp.and_then(|s| s.height).map(|h| target - h));
+        let mut value = cost_value(replay.book(), session.scale, &request, stamp)
+            .map_err(|e| PyValueError::new_err(format!("block {target}: {e}")))?;
+        value["seed_height"] = json!(seed);
+        value["verified_to"] = json!(verified_to);
+        value["seeded"] = json!(stamp.is_none());
 
-        // Encode each distinct height once. A repeated request needs only
-        // the report index, and each decoded row remains independent.
-        for &(index, _) in group {
-            indices[index] = reports.len();
+        // The book and its stamp stay fixed until the next coin event.
+        // Finish every request in that gap before advancing the book.
+        let next = replay.events().get(replay.position()).and_then(|e| e.block);
+        loop {
+            let height = group[0].1;
+            value["requested_block"] = json!(height);
+            value["event_age_blocks"] = json!(stamp.and_then(|s| s.height).map(|h| height - h));
+            for &(index, _) in group {
+                indices[index] = reports.len();
+            }
+            reports.push(value.to_string());
+            match groups.next_if(|g| next.is_none_or(|h| g[0].1 < h)) {
+                Some(quiet) => group = quiet,
+                None => break,
+            }
         }
-        reports.push(value.to_string());
     }
     let mut results = String::from("[");
     for (row, i) in indices.into_iter().enumerate() {
