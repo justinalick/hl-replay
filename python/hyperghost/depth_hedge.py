@@ -180,7 +180,6 @@ class Exchange:
         now = event.recv_ns
         if now < self._last:
             raise ValueError("exchange clock reversal")
-        self._last = now
         if event.kind == "depth":
             q = event.data
             for side in ("bids", "asks"):
@@ -198,6 +197,7 @@ class Exchange:
                             new[price] = (size, max(0, unused + size - prior))
                 self._left[name, side] = new
             self._books[name] = event
+            self._last = now
             return ()
         if event.kind != "arrival":
             raise ValueError("expected private event")
@@ -206,6 +206,7 @@ class Exchange:
         if key in self._ids or r.sent_ns > now or r.units % v.lot:
             raise ValueError("duplicate, early or off-lot hedge")
         self._ids.add(key)
+        self._last = now
         snapshot = self._books.get(name)
         fills = []
         left = r.units
