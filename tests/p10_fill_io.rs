@@ -30,7 +30,7 @@ fn output_failure_leaves_a_complete_test() {
         }
         for name in files {
             let contents = fs::read(out.join(name)).unwrap();
-            assert!(!contents.is_empty());
+            assert_ne!(contents.len(), 0);
             assert_eq!(
                 contents,
                 fs::read(dir.path().join("control").join(name)).unwrap()
