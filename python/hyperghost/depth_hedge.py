@@ -58,8 +58,12 @@ class Depth:
             raise ValueError("crossed snapshot")
 
     def events(self, name, exch_ns, recv_ns):
+        # Direct exchange drivers can reserve liquidity on the received
+        # tick while an IOC is in flight. Isolate the private price maps
+        # even when event_replay.run is not copying the event stream.
+        private = Depth(self.bids, self.asks, self.complete)
         return (
-            Event("depth", name, exch_ns, self, exch_ns),
+            Event("depth", name, exch_ns, private, exch_ns),
             Event("tick", name, recv_ns, self, exch_ns),
         )
 
