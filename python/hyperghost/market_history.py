@@ -173,8 +173,12 @@ class History:
             "SELECT body FROM definitions WHERE market=? AND height<=? AND seen<=? ORDER BY height",
             (market, _int(height), _int(known_ns)),
         )
-        return {
-            r.key: r
-            for (body,) in rows
-            if (r := Definition(**json.loads(body))).state == "settled"
-        }
+        # record() already validated each definition. Avoid rebuilding
+        # tiers and checking every grid change on each settlement read.
+        result = {}
+        for (body,) in rows:
+            fields = json.loads(body)
+            if fields["state"] == "settled":
+                rule = Definition(**fields)
+                result[rule.key] = rule
+        return result
