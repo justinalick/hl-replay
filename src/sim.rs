@@ -1578,8 +1578,15 @@ impl<'a> Simulator<'a> {
     /// Pending arrivals are voided too, including the replacement leg
     /// of a modify. The historical book and prior fills are unchanged.
     pub fn withdraw_all(&mut self) {
-        while let Some(&id) = self.st.resting.last() {
-            self.st.apply_cancel(id);
+        // Every level empties. Removing one ID at a time would search
+        // the same level repeatedly, quadratic for a crowded price.
+        self.st.by_price = PriceIndex::default();
+        for id in self.st.resting.drain(..) {
+            let i = id.0 as usize;
+            self.st.orders[i].status = Status::Canceled;
+            if let Some(q) = &mut self.st.queues[i] {
+                q.retire();
+            }
         }
         // Scan the smaller collection. Repeated cancel requests can
         // outnumber the orders, especially early in a run.
