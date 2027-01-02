@@ -67,7 +67,7 @@ def get(name, byte_range=None):
                     raise SystemExit(f"{name}: expected {size} bytes, got Content-Length {length!r}")
                 body = r.read(size + 1)
                 # A bounded HTTPResponse.read returns partial data on premature EOF.
-                if len(body) < size and length is not None:
+                if len(body) < size:
                     raise http.client.IncompleteRead(body, size - len(body))
                 if len(body) != size:
                     raise SystemExit(f"{name}: got {len(body)} bytes for range {first}-{last}")

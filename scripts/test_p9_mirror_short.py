@@ -17,7 +17,7 @@ def response(size, length=512):
     sock = Mock()
     sock.makefile.return_value = io.BytesIO(
         b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-511/1024\r\n"
-        + f"Content-Length: {length}\r\n\r\n".encode() + bytes(size))
+        + (b"" if length is None else f"Content-Length: {length}\r\n".encode()) + b"\r\n" + bytes(size))
     result = HTTPResponse(sock)
     result.begin()
     return result
@@ -25,9 +25,9 @@ def response(size, length=512):
 
 class RangeRetry(unittest.TestCase):
     def test_short_transport(self):
-        for n in (0, 511, 512):
-            with self.subTest(n=n), tempfile.TemporaryDirectory() as tmp:
-                replies = [response(n)]
+        for n, length in [(0, 512), (511, 512), (512, 512), (511, None), (512, None)]:
+            with self.subTest(n=n, length=length), tempfile.TemporaryDirectory() as tmp:
+                replies = [response(n, length)]
                 if n < 512:
                     replies.append(response(512))
                 for reply in replies:
