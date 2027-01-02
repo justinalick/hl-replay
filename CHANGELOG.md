@@ -165,6 +165,40 @@
 
 ### Breaking
 
+- Rebuild the Python extension. Simulator and live virtual orders accept decimal grid points that binary scaling previously rejected when exactly one adjacent integer converts back to the input. Strategy callbacks reject NumPy boolean prices, sizes and order IDs.
+- Portfolio order labels must be strings before replacement hooks run. Boolean latency, priority rates and HYPE prices now raise TypeError instead of acting as numeric portfolio settings.
+- Outside replay reads fixed and measured latency once. Feed cutoffs and simulated order arrivals now use the same schedule even with one-shot inputs.
+- Python book snapshots keep unsigned order IDs across empty and populated frames when the recording contains IDs beyond the signed 64-bit range.
+- The live reader rejects boolean virtual-order latency and HYPE conversion prices. Its block limit, stall timeout and snapshot interval also reject flags. Use None to clear the conversion price.
+
+- Own-order and holdout studies now assign historical taker payments by block height. A later block with the same timestamp can no longer change whether a GTC twin crossed on arrival. Rebuild the Python extension. Rust callers with node data can use the new height-aware entry points. Existing time-only APIs still group tied timestamps.
+- Replacing the historical maker rate table now updates resting simulated orders for future arrivals. Each order keeps its own fee rate. This can change fills after resuming a window.
+- Fill visibility now tracks priority changes after partial fills and drops an old queue position when a canceled ID returns. This can change visibility counts for custom replays. If visible lots across reused IDs exceed the supported integer range, the diagnostic now returns a capacity error.
+
+- Rebuild the Python extension for node replay. Paid taker priority now follows block height when timestamps tie. Feeds and outside simulations carry the receipt time of a quiet final block across windows. Overlapping node windows now report overlap explicitly.
+- Multi-market replay retains timestamp ordering after a heightless block even when reconstructed from its component replays.
+- Join July windows from the same verified stretch in one iteration. Independent iterations can reuse local window numbers across a gap. A single standalone Oxford recording is still valid for a feed. Early blocks still report under the first requested day, but funding and delay calculations use their actual times.
+- Restarting from an existing live checkpoint scans plain hour prefixes in bounded reads to detect earlier conflicting blocks after a rewind. The first copy is read first and a conflicting repeat invalidates continuity. This can increase startup time on large files. A fresh info-server snapshot still uses fast seeking and assumes the skipped prefix is ordered.
+
+- Backtest funding and interval marks preserve native lot counts when displayed fill sizes lose precision. Rebuild the Python extension to pick up this correction. Bucket calculations reject out-of-order or out-of-window fills.
+- Hedge ledger postings, valuations and attribution retain small amounts under narrow decimal precision. Explicit rounding traps still apply. Untrapped overflow now uses at least the default exponent range and raises if still out of range. Inexact underflow beyond the working range also raises. Price callbacks cannot post future events, revise already valued accounts or positions, add keys during iteration or nest snapshots.
+- Portfolio cancellations reject Boolean order IDs. Margin admission and history reflect withdrawals during mark lookups. Stress uses shocked prices for custom price sources as well as ordinary marks.
+- Live snapshots read balances and working orders together. Revised evidence at an older reconciliation cut and taker fills linked to post-only reservations now trigger a dispute.
+- Live probes reject boolean prices and sizes, as simulated submissions do. Live shadow journals validate depth and serializability before placing probes. Parity accepts the live side aliases and treats zero latency as one chain block. An obsolete writer no longer clears a quote claimed by its successor.
+- A feed generation retains its tightest upper clock bound for detecting future quotes. Replay observers must provide nondecreasing integer account versions in a run.
+- A first filled status without execution history prevents drop-copy clearance. Shadow limits reject reassignment of a disputed terminal venue ID to another client.
+- Pending simulated orders keep their delay settings across initially empty replay windows and their configured priority rates across rate changes. A simulated hedge exchange no longer advances its clock on an invalid arrival.
+- Live replay now reports a stall only on a poll without block progress. Malformed final records in compressed hours stop serving even without a newline. A bounded raw node read rejects an incomplete final record terminated by a newline.
+- The node checker counts distinct conflicting heights and splits recommended windows where file order prevents replay. Repeated blocks with matching times and events agree even if other array fields differ. Archive status references must agree with the declared streams in every interval.
+- July imports check status record boundaries at hour transitions and look one record beyond the cutoff for immediate rewinds. A restored directory takes precedence over a missing note. A malformed market can be omitted without discarding healthy siblings. Train and test bounds now cover both sides of a block reset and can reject previous splits.
+- When a node directory contains both a plain hour and its compressed copy, window checks now include every copy in the neighbouring hours. Replays can reject conflicts that the old scan missed.
+- Archive sweeps verify the declared hashes of the selected files before reporting provenance. Refetch the affected blocks if a partial refresh left stale files. Concurrent node fetches can report a conflicting revision and require a retry.
+- A failed live snapshot request now delays even short periodic and catch-up requests until the retry deadline. Unix snapshot lists record file identity so a replacement can survive cleanup. Older readers can leave these new entries on disk.
+- Live strategy replay rejects changes of market, instrument revision or feed epoch during a run. Receipt time and the verified checkpoint cannot go backward. Start a new replay after a reset. If fills arrive while either quote is missing, supply the keyword argument `on_unquoted_fills` to `Replay` to update the account from that block's context. Without it, replay stops before a decision can use stale inventory.
+- Shadow checks keep elapsed quote age across clock corrections. An expired quote can now stop a rehearsal even if the latest wall-clock sample alone would accept it. A superseded writer leaves an explicitly reseeded reader intact.
+- Directory discovery skips `.tmp` node hours and checkpoints until publication. Explicit paths still work. Live startup checks the preceding nonempty hour for overlapping blocks. A conflict can prevent serving. A compressed predecessor adds verification and decoding time.
+- The standalone Oxford fixture extractor checks tar checksums and full member names. It refuses incomplete trade ranges, excess header bytes and incomplete gzip trailers when the full entry was read. A window that ends earlier can still stop without downloading the rest.
+
 - Maker markouts and order lifetimes keep partial fills on the displayed size grid. Proportional holdout reports count matched and unmatched lots once per order.
 - Quality reports reject backward book timestamps. Equal timestamps remain valid. Negative, infinite and Boolean quotes no longer count as valid coverage. Wide floating quotes preserve their spread without overflowing during time weighting.
 - Oxford fixture windows include conditional orders only when they enter the book and check coverage against the final entry time. The direct extractor accepts concatenated XZ streams. Node archive downloads require an integer perpetual size scale from zero through six before replacing cached files.
@@ -207,6 +241,18 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- PassiveThenCross keeps the exact decimal remainder of partial fills for its fallback IOC. InventorySkew skips bids skewed to zero or below, keeps the reducing ask and rejects negative or NaN position caps.
+- Rust Pnl::of_fills_on computes the deployer share in the same pass as total fees, including for iterators that share a cursor.
+- Execution traces record post-match withdrawals at the decision timestamp. Depth.events separates private liquidity from a received quote even for direct exchange drivers.
+
+- July replay verifies the window and hashes each compressed member once per iteration. It rechecks file identity after native reads. Keep files stable during replay. Missing-hour notes from another mirror or an older download without a source no longer suppress a retry. Sweep and backtest results keep the hashes from preflight and reject a changed July hour or seam before simulation. Archive block pairs must be positive integer heights in order.
+- MCP reloads track rotating directories by the requested stem and recheck files after building the summary. Different directory aliases can keep separate copies in memory. Queue results include the horizon. Direct Python callers can edit returned notes and reconciliation fields without changing later results.
+- Terminal viewers reject replacement tapes until restarted. The live selector picks up newly recorded markets. Live responses and offline scans each use one SQLite snapshot so retention between reads cannot silently remove events.
+- The wheel CLI handles byte paths and returns status 2 for arguments outside UTF-8. When stdout fails, `check` reports an I/O failure and `fill-test make` finishes generating the files before listing them. Odds reports include size precision, seed height and checkpoint coverage.
+
+- Node downloads add `heights` to replay paths. Slice them alongside `checkpoints` when selecting a subset. Downloads validate the full manifest before caching it and reject floating-point and boolean block bounds. The dataset builder requires diffs and fills, checks for conflicting restart copies even in later hours and reports decoder failures. It now decompresses all supplied hours and hashes selected blocks. Supply only the relevant hours as complete zstd files. A final partial JSON line after the window is allowed.
+- July short downloads check the same confirmation row whichever way XZ chunks arrive. The index builder handles split timestamps and retries short declared ranges and HTTP date delays. Oxford downloads finish checking fully read XZ archives with a known length. The mirror reuses repeated day selections and handles a peer removing a shared download.
 
 - A second run after a replay error reports the original failure. Priority reports and empty clips cannot use a partially applied block. Missing toxicity horizons return no estimate. The live ledger checks for a revised account report even if a credit arrives during reconciliation. Terminal commands preserve JSON rule thresholds and cooldowns. July progress rows use LF while readers retain existing complete CRLF rows.
 - Delay samples and order logs keep each observation even when a source reuses one dictionary. Delay reports accept one-pass order iterators. Malformed market tiers raise ValueError consistently.
@@ -281,6 +327,16 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Baseline quoters periodically discard closed order IDs from side_of after computing quotes. Use the simulation order table for full history.
+- Sparse execution reviews avoid copying the timestamp column. Overlapping hedge training windows reuse completeness checks and still score held-out drawdowns in full.
+- On wide books the hedge router skips worse prices at a venue when its best level covers the request. Sweeping deep into the book can cost an extra best-price scan.
+
+- Detailed odds reports reuse collected rows. Concurrent MCP book requests share depth calculations per window and format level names once per page. Terminal scanners skip symbols excluded by every rule. The live viewer uses indexed market lookups.
+
+- July diff routing shares a coin lookup across markets and skipped windows release the previous tape sooner. A single market can be slower with the extra timestamp check. Oxford batches small gzip writes at nonzero compression levels, using up to 64 KiB of batch storage per writer.
+
+- Python node cost series reuse the valuation through quiet heights. Depth survival samples read each queue directly into the output columns.
 
 - Python replay moves the verified seed, releases discarded event storage and computes marks without building full tables. Quality reports and order flow read fewer columns. Delay lookups, queue joins and simulator forks copy less data. Extending both histories while a parent is alive can cost more. Bootstrap grouping uses fewer temporary integers and skips redundant work for constant and single-change paths.
 - Study jackknives combine prefixes and suffixes in linear time. Reordered sums can change the last digits. Benchmarks select the two bootstrap endpoints directly. Node reports reuse intervals, forecasts score constant probabilities from counts, and sparse walk-forward resampling skips zero contributions.
