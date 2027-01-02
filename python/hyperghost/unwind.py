@@ -7,7 +7,7 @@ from decimal import MAX_PREC, Context, Decimal
 from fractions import Fraction
 from math import ceil
 
-from .depth_hedge import Depth, Exchange, exposure, route
+from .depth_hedge import Depth, Exchange, route
 from .event_replay import Event, run
 
 
@@ -146,32 +146,51 @@ def stress(
             return orders
 
     run(tape, Liquidator(), exchange=exchange, until_ns=start_ns + max(times))
-    reports = []
-    for deadline in times:
+    # The exchange emits executions in time order, but a slower reply
+    # can be overtaken by a later trade at another venue. Walk the two
+    # clocks independently, including all events at each deadline.
+    first_limited = min(
+        (e.recv_ns for e in tape if e.kind == "depth" and not e.data.complete),
+        default=None,
+    )
+    fills = iter(exchange.executions)
+    replies = iter(sorted(exchange.replies, key=lambda e: e.recv_ns))
+    fill = next(fills, None)
+    ack = next(replies, None)
+    remaining = confirmed = position
+    last = start_ns
+    fees = Decimal(0)
+    exact = Context(prec=MAX_PREC)
+    area = slippage = 0
+    flat = None
+    reports = {}
+    for deadline in sorted(set(times)):
         end = start_ns + deadline
-        result = exposure([(start_ns, position)], exchange.replies, end)
-        remaining = result["residual"]
-        flat = next(
-            (t - start_ns for t, units, _ in result["timeline"] if units == 0), None
+        while fill is not None and fill.at <= end:
+            area += abs(remaining) * (fill.at - last)
+            last = fill.at
+            remaining += fill.units
+            slippage += fill.slippage
+            fees = exact.add(fees, fill.fee)
+            if not remaining and flat is None:
+                flat = last - start_ns
+            fill = next(fills, None)
+        while ack is not None and ack.recv_ns <= end:
+            confirmed += ack.data.request.units - ack.data.remaining
+            ack = next(replies, None)
+        reports[deadline] = Exit(
+            position,
+            deadline,
+            remaining,
+            confirmed,
+            abs(position) - abs(remaining),
+            slippage,
+            fees,
+            area + abs(remaining) * (end - last),
+            flat,
+            first_limited is not None and first_limited <= end,
         )
-        limited = any(
-            e.kind == "depth" and e.recv_ns <= end and not e.data.complete for e in tape
-        )
-        reports.append(
-            Exit(
-                position,
-                deadline,
-                remaining,
-                result["confirmed"],
-                abs(position) - abs(remaining),
-                result["slippage"],
-                result["fees"],
-                result["unit_ns"],
-                flat,
-                limited,
-            )
-        )
-    return reports
+    return [reports[t] for t in times]
 
 
 def tails(observations, *, quantile=0.95, minimum=100):
