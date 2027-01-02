@@ -223,6 +223,10 @@ class DropCopy:
                     # Together they cannot exceed the pending instruction.
                     if limit and abs(early) + abs(event.remaining) > limit:
                         self._issues.add(f"early overfill {event.oid}")
+            # The first status may already be terminal. Agreement on zero
+            # leaves alone cannot account for the position change.
+            if event.state == "filled" and event.oid not in self._executed:
+                self._issues.add(f"missing execution {event.oid}")
             if event.state == "filled" and old and old.remaining != early:
                 self._issues.add(f"unexecuted leaves {event.oid}")
             self._orders[event.client] = event
