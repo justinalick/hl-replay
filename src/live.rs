@@ -769,10 +769,10 @@ impl Tail {
         // for checkpoint recovery. Only discard a predecessor's prefix
         // when the selected hour is the last file and is already growing.
         let plain_latest = pick.is_some_and(|i| i + 1 == files.len() && growing(&files[i]));
-        let pick = match previous {
-            Some(i) if may_overlap(&files[i], from)? => i,
-            _ => pick.unwrap_or(0),
-        };
+        // A restart can leave the last complete height below an earlier
+        // copy of the first required block. Keep the neighbour and let
+        // open_hour seek near the requested block in plain files.
+        let pick = previous.or(pick).unwrap_or(0);
         self.start = from;
         self.next = None;
         self.hashes.clear();
@@ -1395,22 +1395,6 @@ fn near_last_block(p: &Path) -> io::Result<Option<u64>> {
     let mut f = File::open(p)?;
     let at = line_before(&mut f, u64::MAX)?;
     block_at(&mut f, at)
-}
-
-/// A rollover may repeat a block from the preceding hour. A compressed
-/// file or a partial final line cannot be ruled out by the last full line.
-fn may_overlap(path: &Path, from: u64) -> io::Result<bool> {
-    if !growing(path) {
-        return Ok(true);
-    }
-    let mut file = File::open(path)?;
-    if file.metadata()?.len() == 0 {
-        return Ok(false);
-    }
-    file.seek(io::SeekFrom::End(-1))?;
-    let mut end = [0];
-    file.read_exact(&mut end)?;
-    Ok(end[0] != b'\n' || last_complete_block(path)?.is_none_or(|last| last >= from))
 }
 
 /// Whether the node may still append to this file (it is not compressed).
@@ -4893,12 +4877,22 @@ mod seek_tests {
             format!(r#"{{"block_time":"2027-01-01T09:59:{sec}","block_number":{h},"events":[]}}"#)
                 + "\n"
         };
-        for (sec, seed) in [(59, 123_456), (58, 123_456), (59, 123_457)] {
+        for (sec, seed, rewind) in [
+            (59, 123_456, false),
+            (58, 123_456, false),
+            (59, 123_456, true),
+            (58, 123_456, true),
+            (59, 123_457, false),
+        ] {
             std::fs::write(ck.join(format!("{seed}.json")), r#"[["SOL",[[],[]]]]"#).unwrap();
             for stream in ["fills", "raw_book_diffs"] {
                 let day = root.join(format!("node_{stream}_by_block/hourly/20270101"));
                 std::fs::create_dir_all(&day).unwrap();
-                std::fs::write(day.join("9"), record(123_456, 57) + &record(123_457, 58)).unwrap();
+                let mut prior = record(123_456, 57) + &record(123_457, 58);
+                if rewind {
+                    prior.push_str(&record(123_456, 57));
+                }
+                std::fs::write(day.join("9"), prior).unwrap();
                 std::fs::write(day.join("10"), record(123_457, sec) + &record(123_458, 59))
                     .unwrap();
             }
