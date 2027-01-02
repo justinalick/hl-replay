@@ -118,6 +118,12 @@ class Portfolio:
                 raise ValueError("duplicate or empty market")
             config = dict(latency=latency, impact=impact)
             config.update((options or {}).get(m, {}))
+            # PyO3 can convert flags to one block or one unit of priority.
+            for field in ("latency", "alo_rate", "taker_rate", "hype_px"):
+                value = config.get(field)
+                kind = getattr(getattr(value, "dtype", None), "kind", None)
+                if isinstance(value, bool) or kind == "b":
+                    raise TypeError(f"{field} must be numeric")
             c = MarketCursor(r._session, **config)
             if c.peek() is None:
                 raise ValueError("empty recording")
