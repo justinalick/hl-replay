@@ -3530,7 +3530,7 @@ impl Live {
         // Those an earlier run listed and left when it ended. A view still
         // running prunes its own within about one interval, so only old
         // files are abandoned.
-        let abandoned = (self.cfg.snapshot_every * 3).max(ABANDONED);
+        let abandoned = self.cfg.snapshot_every.saturating_mul(3).max(ABANDONED);
         let dir = &self.cfg.checkpoints;
         for file in manifest(&dir.join(MANIFEST)) {
             if height_in_name(&file.path).is_some_and(|k| k < h)
