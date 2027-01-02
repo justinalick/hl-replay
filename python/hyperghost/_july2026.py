@@ -675,7 +675,8 @@ def local_hours(coin, start, hours, dest):
                     or any(not isinstance(m.get(k), dict) or m[k].get("file") != names[k] for k in _KINDS)
                     or any(type(m.get(k)) is not int for k in ("first_block", "last_block"))
                     or not 0 <= m["first_block"] <= m["last_block"] < 2**64):
-                raise d.FetchError(f"{at}: manifest does not identify the requested July hour and block range")
+                raise d.FetchError(f"{at}: manifest does not identify the requested July hour and block range. "
+                                   "Move the directory aside and fetch the hour again")
             x["manifest"], x["paths"] = m, tuple(str(at / names[k]) for k in _KINDS)
         elif _refusal(t, 3600):
             x["reason"] = f"the dataset does not have this hour: {_refusal(t, 3600)}"
