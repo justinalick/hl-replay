@@ -58,7 +58,10 @@ fn make(args: &[String]) -> Result<(), String> {
         fs::File::create_new(&path)
             .and_then(|mut f| f.write_all(text.as_bytes()))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        reportln!("{}", path.display());
+    }
+    // A failed listing must not interrupt generation halfway through.
+    for name in FILES {
+        reportln!("{}", out.join(name).display());
     }
     Ok(())
 }
