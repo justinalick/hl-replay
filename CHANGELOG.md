@@ -165,6 +165,9 @@
 
 ### Breaking
 
+- Live replay now reports a stall only on a poll without block progress. Malformed final records in compressed hours stop serving even without a newline. A bounded raw node read rejects an incomplete final record terminated by a newline.
+- The node checker counts distinct conflicting heights and splits recommended windows where file order prevents replay. Repeated blocks with matching times and events agree even if other array fields differ. Archive status references must agree with the declared streams in every interval.
+- July imports check status record boundaries at hour transitions and look one record beyond the cutoff for immediate rewinds. A restored directory takes precedence over a missing note. A malformed market can be omitted without discarding healthy siblings. Train and test bounds now cover both sides of a block reset and can reject previous splits.
 - When a node directory contains both a plain hour and its compressed copy, window checks now include every copy in the neighbouring hours. Replays can reject conflicts that the old scan missed.
 - Archive sweeps verify the declared hashes of the selected files before reporting provenance. Refetch the affected blocks if a partial refresh left stale files. Concurrent node fetches can report a conflicting revision and require a retry.
 - A failed live snapshot request now delays even short periodic and catch-up requests until the retry deadline. Unix snapshot lists record file identity so a replacement can survive cleanup. Older readers can leave these new entries on disk.
