@@ -4919,6 +4919,40 @@ mod seek_tests {
     }
 
     #[test]
+    fn plain_prefix_scan_yields_and_wakes_but_fresh_snapshots_jump() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let row = |h, size| {
+            format!(
+                "{{\"block_number\":{h},\"block_time\":\"t\",\"events\":[{}]}}\n",
+                " ".repeat(size)
+            )
+        };
+        let text = row(100, READ_CHUNK) + &row(101, 0) + &row(102, 0);
+        std::fs::write(day.join("9"), text).unwrap();
+        for fresh in [false, true] {
+            let mut tail = Tail::new(Stream::Diffs, dir.path().to_owned());
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            tail.archive_wake = Some(tx);
+            tail.jump_to = fresh.then_some(102);
+            tail.seek(102).unwrap();
+            let mut trouble = vec![];
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            if !fresh {
+                assert!(tail.out.is_empty());
+                assert!(tail.read_state == ReadState::Budget);
+                rx.try_recv().unwrap();
+                tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                    .unwrap();
+            }
+            assert!(trouble.is_empty());
+            assert_eq!(tail.pop().unwrap().block, 102);
+        }
+    }
+
+    #[test]
     fn seek_checks_repeated_blocks_across_hours() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -5022,40 +5056,6 @@ mod seek_tests {
             .unwrap();
         assert_eq!(tail.pop().unwrap().block, 111);
         assert!(trouble.is_empty());
-    }
-
-    #[test]
-    fn plain_prefix_scan_yields_and_wakes_but_fresh_snapshots_jump() {
-        let dir = tempfile::tempdir().unwrap();
-        let day = dir.path().join("20270101");
-        std::fs::create_dir(&day).unwrap();
-        let row = |h, size| {
-            format!(
-                "{{\"block_number\":{h},\"block_time\":\"t\",\"events\":[{}]}}\n",
-                " ".repeat(size)
-            )
-        };
-        let text = row(100, READ_CHUNK) + &row(101, 0) + &row(102, 0);
-        std::fs::write(day.join("9"), text).unwrap();
-        for fresh in [false, true] {
-            let mut tail = Tail::new(Stream::Diffs, dir.path().to_owned());
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            tail.archive_wake = Some(tx);
-            tail.jump_to = fresh.then_some(102);
-            tail.seek(102).unwrap();
-            let mut trouble = vec![];
-            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-                .unwrap();
-            if !fresh {
-                assert!(tail.out.is_empty());
-                assert!(tail.read_state == ReadState::Budget);
-                rx.try_recv().unwrap();
-                tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-                    .unwrap();
-            }
-            assert!(trouble.is_empty());
-            assert_eq!(tail.pop().unwrap().block, 102);
-        }
     }
 
     #[test]
