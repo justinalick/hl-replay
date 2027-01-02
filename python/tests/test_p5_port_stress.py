@@ -8,8 +8,8 @@ from hyperghost.portfolio_margin import Margin
 from hyperghost.portfolio_stress import Shock, stress
 
 
-@pytest.mark.parametrize("source", ["marks", "instance", "subclass"])
-def test_shock_uses_one_price_read_for_funding_and_pool_health(source):
+@pytest.mark.parametrize("source", ["marks", "instance", "subclass", "class"])
+def test_shock_uses_one_price_read_for_funding_and_pool_health(source, monkeypatch):
     reads = []
 
     def mark(market, timestamp):
@@ -20,6 +20,8 @@ def test_shock_uses_one_price_read_for_funding_and_pool_health(source):
         def price(self, m, t):
             return mark(m, t)
 
+    if source == "class":
+        monkeypatch.setattr(Margin, "price", CustomMargin.price)
     cls = CustomMargin if source == "subclass" else Margin
     account = cls({"c": 30_000_000}, {"BTC": "c"}, {"BTC": [(0, 10)]}, mark)
     if source == "instance":

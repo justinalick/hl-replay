@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from copy import copy
 from fractions import Fraction
 from .portfolio import positive
-from .portfolio_margin import Margin
+from .portfolio_margin import _DEFAULT_PRICE
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ def stress(d, account, shock, *, levels=20):
     shadow.marks = {}
     # Instance and subclass price overrides can bypass shadow.marks
     # and read the live source again during health valuation.
-    if getattr(shadow.price, "__func__", None) is not Margin.price:
+    if getattr(shadow.price, "__func__", None) is not _DEFAULT_PRICE:
         shocked = shadow.marks
         shadow.price = lambda market, timestamp: shocked[market]
     exits = {}
