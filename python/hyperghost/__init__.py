@@ -219,6 +219,10 @@ class Live:
         hype_px: float | None = None,
         flow: str = "shared",
     ) -> None:
+        for name, value in (("max_unverified", max_unverified), ("stall_s", stall_s),
+                            ("snapshot_every_s", snapshot_every_s)):
+            if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+                raise TypeError(f"{name} must be numeric")
         assets = {"BTC": 0, "ETH": 1, "SOL": 5} | (asset_ids or {})
         if replica_cmds is not None and (missing := [c for c in markets if c not in assets]):
             raise ValueError(f"replica_cmds needs asset_ids for {', '.join(missing)}")
