@@ -642,6 +642,8 @@ struct Plan {
 /// oid; pass an empty map without them. `paid_takers` are the block times
 /// of blocks where a taker paid a priority fee
 /// (`NodeData::paid_taker_blocks`), as for [`Simulator::with_paid_takers`].
+/// When multiple heights share a timestamp, use [`own_orders_with_paid_heights`]
+/// to keep the payment on its own block.
 ///
 /// With send times, pass `clock`, built from the same raw diffs
 /// ([`crate::order_latency::Scan::chain_clock`]); without it the lag reads
@@ -674,6 +676,37 @@ pub fn own_orders<S: BuildHasher, T: BuildHasher>(
     )
 }
 
+/// Like [`own_orders`], with paid taker blocks identified by the heights
+/// from [`crate::node::NodeReader::read_with_paid_heights`] instead of times.
+/// Pass `None` for unknown payment information.
+///
+/// # Errors
+///
+/// [`ReplayError`] if the replay fails.
+pub fn own_orders_with_paid_heights<S: BuildHasher, T: BuildHasher>(
+    window: Reconciled<'_>,
+    scale: Scale,
+    oids: &HashSet<u64, S>,
+    sent: &HashMap<u64, Sent, T>,
+    clock: Option<&ChainClock>,
+    paid_heights: Option<&[u64]>,
+    cfg: OwnConfig,
+) -> Result<OwnReport, ReplayError> {
+    let replay = window.into_replay();
+    let rcfg = replay.config();
+    own_orders_unverified_with_paid_heights(
+        replay.book(),
+        replay.events(),
+        rcfg,
+        scale,
+        oids,
+        sent,
+        clock,
+        paid_heights,
+        cfg,
+    )
+}
+
 /// [`own_orders`] on a start book and events nobody checked here: for
 /// callers that verified the window themselves (the Python bindings do on
 /// load) and for hand-built events in tests. Results on unchecked data
@@ -692,6 +725,68 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     sent: &HashMap<u64, Sent, T>,
     clock: Option<&ChainClock>,
     paid_takers: Option<&[u64]>,
+    cfg: OwnConfig,
+) -> Result<OwnReport, ReplayError> {
+    compare(
+        start,
+        events,
+        rcfg,
+        scale,
+        oids,
+        sent,
+        clock,
+        paid_takers.map(Paid::Times),
+        cfg,
+    )
+}
+
+/// Like [`own_orders_unverified`], using the heights described in
+/// [`own_orders_with_paid_heights`] instead of timestamps.
+///
+/// # Errors
+///
+/// [`ReplayError`] if the replay fails.
+#[allow(clippy::too_many_arguments)] // the arguments of `own_orders`, unpacked
+pub fn own_orders_unverified_with_paid_heights<S: BuildHasher, T: BuildHasher>(
+    start: &Book,
+    events: &[Event],
+    rcfg: crate::replay::ReplayConfig,
+    scale: Scale,
+    oids: &HashSet<u64, S>,
+    sent: &HashMap<u64, Sent, T>,
+    clock: Option<&ChainClock>,
+    paid_heights: Option<&[u64]>,
+    cfg: OwnConfig,
+) -> Result<OwnReport, ReplayError> {
+    compare(
+        start,
+        events,
+        rcfg,
+        scale,
+        oids,
+        sent,
+        clock,
+        paid_heights.map(Paid::Heights),
+        cfg,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Paid<'a> {
+    Times(&'a [u64]),
+    Heights(&'a [u64]),
+}
+
+#[allow(clippy::too_many_arguments)] // the arguments of `own_orders`, unpacked
+fn compare<S: BuildHasher, T: BuildHasher>(
+    start: &Book,
+    events: &[Event],
+    rcfg: crate::replay::ReplayConfig,
+    scale: Scale,
+    oids: &HashSet<u64, S>,
+    sent: &HashMap<u64, Sent, T>,
+    clock: Option<&ChainClock>,
+    paid_takers: Option<Paid<'_>>,
     cfg: OwnConfig,
 ) -> Result<OwnReport, ReplayError> {
     let start = start.clone();
@@ -1201,7 +1296,7 @@ fn run_twins(
     rcfg: crate::replay::ReplayConfig,
     truth: &FxHashMap<u64, Truth>,
     plans: &[Plan],
-    paid_takers: Option<&[u64]>,
+    paid_takers: Option<Paid<'_>>,
 ) -> Result<Vec<Got>, ReplayError> {
     let mut submit_at: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
     let mut cancel_at: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
@@ -1218,9 +1313,11 @@ fn run_twins(
             ..SimConfig::default()
         },
     );
-    if let Some(p) = paid_takers {
-        sim = sim.with_paid_takers(p.iter().copied());
-    }
+    sim = match paid_takers {
+        Some(Paid::Times(times)) => sim.with_paid_takers(times.iter().copied()),
+        Some(Paid::Heights(heights)) => sim.with_paid_taker_heights(heights.iter().copied()),
+        None => sim,
+    };
     let mut ids: Vec<Option<OrderId>> = vec![None; plans.len()];
     let mut stopping: Vec<OrderId> = Vec::new();
     loop {
