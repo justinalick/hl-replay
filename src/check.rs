@@ -59,7 +59,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -586,8 +586,7 @@ struct StreamScan {
     rewind_count: usize,
     repeats: u64,
     conflicts: Vec<u64>,
-    conflict_count: u64,
-    last_conflict: Option<u64>,
+    conflicting: FxHashSet<u64>,
     malformed: Vec<Malformed>,
     malformed_count: usize,
     /// Ranges no window may use (conflicts, files with bad lines).
@@ -607,8 +606,7 @@ impl StreamScan {
             rewind_count: 0,
             repeats: 0,
             conflicts: Vec::new(),
-            conflict_count: 0,
-            last_conflict: None,
+            conflicting: FxHashSet::default(),
             malformed: Vec::new(),
             malformed_count: 0,
             bad: Vec::new(),
@@ -754,11 +752,9 @@ impl StreamScan {
     }
 
     fn conflict(&mut self, b: u64) {
-        if self.last_conflict == Some(b) {
+        if !self.conflicting.insert(b) {
             return;
         }
-        self.last_conflict = Some(b);
-        self.conflict_count += 1;
         if self.conflicts.len() < LIST_LIMIT {
             self.conflicts.push(b);
         }
@@ -801,7 +797,7 @@ impl StreamScan {
                 rewind_count: self.rewind_count,
                 repeats: self.repeats,
                 conflicts: self.conflicts,
-                conflict_count: self.conflict_count,
+                conflict_count: self.conflicting.len() as u64,
                 malformed: self.malformed,
                 malformed_count: self.malformed_count,
                 present,
