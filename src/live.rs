@@ -1560,12 +1560,31 @@ const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(10);
 /// Longest time between two requests while waiting for a checkpoint.
 const MAX_SNAPSHOT_GAP: Duration = Duration::from_secs(120);
 
-/// Length and modification time of a file.
-type FileStamp = (u64, Option<SystemTime>);
+/// A publisher can atomically replace a failed snapshot while preserving
+/// both its size and modification time. Use the same metadata lookup to
+/// distinguish those publications, without rereading unchanged failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
 
 fn stamp(p: &Path) -> Option<FileStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(p).ok()?;
-    Some((m.len(), m.modified().ok()))
+    Some(FileStamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino()),
+        #[cfg(not(unix))]
+        created: m.created().ok(),
+    })
 }
 
 /// What [`Live`] has reported since it was opened, by kind of [`Note`].
@@ -4109,6 +4128,56 @@ mod tests {
                 assert!(live.pending.is_empty());
                 std::fs::write(&file, snapshot).unwrap();
                 live.scan_checkpoints(true).unwrap();
+            }
+        }
+        assert_eq!(live.health(), &Health::Serving { verified: 123_456 });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_atomic_checkpoint_replacement_with_preserved_size_and_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        live.head = Some(123_457);
+        live.log_from = Some(123_457);
+        let file = dir.join("123456.json");
+        let replacement = dir.join("123456.json.tmp");
+        std::fs::write(&file, r#"[["BTC",[[],[]]]]"#).unwrap();
+        std::fs::write(&replacement, r#"[["SOL",[[],[]]]]"#).unwrap();
+        let old = file.metadata().unwrap();
+        let modified = old.modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+
+        let mut notes = vec![];
+        for attempt in 0..2 {
+            live.scan_checkpoints(true).unwrap();
+            live.try_checkpoint(&mut notes);
+            let start = Instant::now();
+            while live.loading.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                live.receive_checkpoint(&mut notes);
+                std::thread::yield_now();
+            }
+            if attempt == 0 {
+                assert!(matches!(&notes[..], [Note::BadCheckpoint { .. }]));
+                live.scan_checkpoints(true).unwrap();
+                assert!(live.pending.is_empty(), "unchanged failure retried");
+                std::fs::rename(&replacement, &file).unwrap();
+                let new = file.metadata().unwrap();
+                assert_eq!(new.len(), old.len());
+                assert_eq!(new.modified().unwrap(), modified);
             }
         }
         assert_eq!(live.health(), &Health::Serving { verified: 123_456 });
