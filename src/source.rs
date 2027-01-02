@@ -585,15 +585,24 @@ fn near_window(
     from: Option<u64>,
     to: Option<u64>,
 ) -> Result<Vec<PathBuf>, SourceError> {
-    let mut nonempty = Vec::with_capacity(files.len());
+    // An hour may have both a plain file and a compressed copy. Count
+    // neighbours by day and hour, keeping every copy for conflict checks.
+    let mut nonempty: Vec<(u64, Vec<PathBuf>)> = Vec::with_capacity(files.len());
     for f in files {
         if let Some(s) = first_block(&f)? {
-            nonempty.push((s, f));
+            if let Some((first, copies)) = nonempty.last_mut().filter(|(_, copies)| {
+                copies[0].parent() == f.parent() && hour_number(&copies[0]) == hour_number(&f)
+            }) {
+                *first = (*first).min(s);
+                copies.push(f);
+            } else {
+                nonempty.push((s, vec![f]));
+            }
         }
     }
     let n = nonempty.len();
-    // `lo`: the first file not ended before `from` (the next one starts
-    // after it). `hi`: one past the last file starting at or before `to`.
+    // `lo`: the first hour not ended before `from` (the next one starts
+    // after it). `hi`: one past the last hour starting at or before `to`.
     let lo = from.map_or(0, |f| {
         (0..n)
             .find(|&i| nonempty.get(i + 1).is_none_or(|(next, _)| *next > f))
@@ -610,7 +619,7 @@ fn near_window(
         .into_iter()
         .take(hi)
         .skip(lo)
-        .map(|(_, f)| f)
+        .flat_map(|(_, copies)| copies)
         .collect())
 }
 
