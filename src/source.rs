@@ -166,7 +166,9 @@ pub trait Source {
 /// node output (hourly `.zst` files read as they are). Diffs and fills are
 /// lists of consecutive hourly files, in order; statuses are optional.
 /// Checkpoints are `hl-node compute-l4-snapshots` files named by height
-/// (or with `heights`), or info-server `l4Snapshots` files.
+/// (or with `heights`), or info-server `l4Snapshots` files. All snapshots
+/// must have valid heights. Only the seed and checkpoints inside the
+/// requested window must contain the requested markets.
 #[derive(Clone, Debug, Default)]
 pub struct NodeFiles {
     /// Raw book diff files, in order.
@@ -185,6 +187,7 @@ impl NodeFiles {
     fn read_checkpoints(
         &self,
         markets: &[(&str, Scale)],
+        w: Window,
     ) -> Result<Vec<Vec<Checkpoint>>, SourceError> {
         if markets.is_empty() {
             return Ok(Vec::new());
@@ -194,31 +197,36 @@ impl NodeFiles {
                 return Err(missing("give one height per checkpoint"));
             }
         }
-        let mut cks: Vec<Vec<Checkpoint>> = markets
-            .iter()
-            .map(|_| Vec::with_capacity(self.checkpoints.len()))
-            .collect();
+        let mut groups = Vec::with_capacity(self.checkpoints.len());
         for (i, p) in self.checkpoints.iter().enumerate() {
             let h = self
                 .heights
                 .as_ref()
                 .map(|h| h[i])
                 .or_else(|| height_in_name(p));
-            let loaded = node::read_checkpoint_markets(p, markets.iter().copied(), h)?;
+            groups.push(node::read_checkpoint_group(p, markets.iter().copied(), h)?);
+        }
+        groups.sort_by_key(|c| c.height);
+        let selected = pick(groups, w)?;
+        let mut cks: Vec<Vec<Checkpoint>> = markets
+            .iter()
+            .map(|_| Vec::with_capacity(selected.len()))
+            .collect();
+        for loaded in selected {
             for (slot, checkpoint) in cks.iter_mut().zip(loaded) {
                 slot.push(checkpoint);
             }
-        }
-        for slot in &mut cks {
-            slot.sort_by_key(|c| c.height);
         }
         Ok(cks)
     }
 }
 
 /// Keep the seed for `w` (last checkpoint at or before `from - 1`) and the
-/// ones after it up to `to`.
-fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceError> {
+/// ones after it up to `to`. Require every market in every selected copy.
+fn pick(
+    mut cks: Vec<node::CheckpointGroup>,
+    w: Window,
+) -> Result<Vec<Vec<Checkpoint>>, SourceError> {
     let seed_at = match w.from_block {
         Some(f) => cks
             .iter()
@@ -236,22 +244,29 @@ fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceEr
     if let Some(t) = w.to_block {
         out.retain(|c| c.height <= t);
     }
-    for pair in out.windows(2) {
-        if pair[0].height == pair[1].height && pair[0] != pair[1] {
-            return Err(missing(format!(
-                "conflicting checkpoints at height {}",
-                pair[0].height
-            )));
-        }
-    }
-    out.dedup();
     let seed = out
         .first()
         .ok_or_else(|| missing("no checkpoint in the requested range"))?;
     if seed.height == u64::MAX {
         return Err(missing("no block can follow the seed checkpoint"));
     }
-    Ok(out)
+    let mut selected = Vec::with_capacity(out.len());
+    let mut previous = None;
+    for group in out {
+        let markets = group.markets?;
+        if previous == Some(group.height) {
+            if selected.last() != Some(&markets) {
+                return Err(missing(format!(
+                    "conflicting checkpoints at height {}",
+                    group.height
+                )));
+            }
+        } else {
+            previous = Some(group.height);
+            selected.push(markets);
+        }
+    }
+    Ok(selected)
 }
 
 impl Source for NodeFiles {
@@ -265,11 +280,7 @@ impl Source for NodeFiles {
             return Err(missing("node data needs diff files and fill files"));
         }
         let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
-        let mut cks = self
-            .read_checkpoints(&coins)?
-            .into_iter()
-            .map(|set| pick(set, w))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut cks = self.read_checkpoints(&coins, w)?;
         // One reader for all markets: start after the earliest seed.
         let start = cks.iter().map(|c| c[0].height + 1).min();
         if cks.iter().any(|c| Some(c[0].height + 1) != start) {
@@ -825,10 +836,9 @@ mod tests {
 
     #[test]
     fn invalid_seed_boundaries_return_errors() {
-        let checkpoint = |height| Checkpoint {
+        let checkpoint = |height| node::CheckpointGroup {
             height,
-            bids: vec![],
-            asks: vec![],
+            markets: Ok(Vec::new()),
         };
         let zero = Window {
             from_block: Some(0),
