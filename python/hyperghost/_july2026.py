@@ -300,7 +300,7 @@ def _statuses(chunks, begin, cutoff, out, error):
     return st
 
 
-def _diffs(blocks, outs, error):
+def _diffs(blocks, outs, error, issues=None):
     """Write each coin's diffs to its file in ``outs``. Returns the lines
     kept per coin, and the first and last block number read, of any coin."""
     want = {c: b'"coin":"%s"' % c.encode() for c in outs}
@@ -323,13 +323,17 @@ def _diffs(blocks, outs, error):
         for coin, out in outs.items():
             kept = [b"{" + ln[1] for ln in map(line[coin].match, rows) if ln]
             if len(kept) != text.count(want[coin]):
-                raise error(f"a {coin} book diff is not in the dataset's layout")
+                problem = error(f"a {coin} book diff is not in the dataset's layout")
+                if issues is None:
+                    raise problem
+                issues.setdefault(coin, problem)
+                continue
             n[coin] += len(kept)
             out.write(b"".join(kept))
     return n, first, last
 
 
-def _trades(blocks, outs, error):
+def _trades(blocks, outs, error, issues=None):
     want = {c: b'"coin":"%s"' % c.encode() for c in outs}
     n = dict.fromkeys(outs, 0)
     for text in blocks:
@@ -339,7 +343,11 @@ def _trades(blocks, outs, error):
                 continue
             r = json.loads(raw)
             if len(r["side_info"]) != 2:
-                raise error(f"trade {r.get('tid')} has one side only")
+                problem = error(f"trade {r.get('tid')} has one side only")
+                if issues is None:
+                    raise problem
+                issues.setdefault(coin, problem)
+                continue
             kept = {k: r[k] for k in ("coin", "side", "time", "px", "sz")}
             # `dir` tells a book trade from a transfer between vaults.
             kept["side_info"] = [{"oid": s["oid"], "twap_id": s["twap_id"], "dir": s["dir"]} for s in r["side_info"]]
@@ -379,8 +387,8 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
     """One window of several coins, checked by :func:`validate`: the book
     diffs and trades, which hold all ten coins, are downloaded once. Coins
     already in ``dest`` are not fetched again. Returns coin -> paths. With a
-    dict ``faults``, a coin whose own status file is faulty or whose diffs
-    are absent is left out and named there, instead of failing the others."""
+    dict ``faults``, a coin with faulty statuses, one-sided trades, or
+    malformed or absent diffs is left out and named there, instead of failing the others."""
     from . import data as d
 
     if max_bytes is not None and (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0):
@@ -479,14 +487,25 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
         if not todo:
             return result
         if not rejected:
-            n = stream("trades", todo, lambda src, outs: _trades(cut(src, "trades"), outs, d.DatasetError))
+            # Close every output before removing a failed coin's staging
+            # directory. Chain gaps and clock reversals still fail the batch.
+            issues = {}
+            n = stream("trades", todo, lambda src, outs: _trades(cut(src, "trades"), outs, d.DatasetError, issues))
+            for c, error in issues.items():
+                omit(c, error)
+            if not todo:
+                return result
+            issues.clear()
             for c in todo:
                 counts[c]["trades"] = n[c]
-            n, *blocks = stream("book_diffs", todo, lambda src, outs: _diffs(cut(src, "book_diffs"), outs, d.DatasetError))
+            n, *blocks = stream("book_diffs", todo, lambda src, outs: _diffs(
+                cut(src, "book_diffs"), outs, d.DatasetError, issues))
             covers("book_diffs", seen["book_diffs"])
             for c in list(todo):
                 counts[c]["book_diffs"] = n[c]
-                if not n[c]:
+                if c in issues:
+                    omit(c, issues[c])
+                elif not n[c]:
                     omit(c, d.DatasetError(f"no {c} book diff in the window"))
         for c in todo:
             manifest = {
