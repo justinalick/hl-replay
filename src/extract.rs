@@ -357,6 +357,15 @@ fn coin_of<'a>(s: Stream, ev: &'a RawValue) -> Result<&'a str, serde_json::Error
         Stream::Fills => {
             serde_json::from_str::<(&'a RawValue, CoinOf<'a>)>(ev.get()).map(|(_, c)| c.coin)
         }
+        // Like the node reader, try [user, status] before a positional
+        // bare [status, order]. Ordinary objects keep the direct path.
+        Stream::Statuses if ev.get().starts_with('[') => {
+            serde_json::from_str::<(serde::de::IgnoredAny, StatusOf<'a>)>(ev.get())
+                .map(|(_, s)| s.order.coin)
+                .or_else(|_| {
+                    serde_json::from_str::<(&str, CoinOf<'a>)>(ev.get()).map(|(_, c)| c.coin)
+                })
+        }
         Stream::Statuses => serde_json::from_str::<StatusOf<'a>>(ev.get()).map(|s| s.order.coin),
     }
 }
