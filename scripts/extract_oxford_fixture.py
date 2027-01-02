@@ -81,10 +81,13 @@ MIRROR = None
 class GzipDecoder:
     """Decode concatenated gzip members across arbitrary read boundaries."""
 
-    def __init__(self):
+    def __init__(self, size=None):
+        self.remaining = size
         self.decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
 
     def decompress(self, chunk):
+        if self.remaining is not None:
+            self.remaining -= len(chunk)
         parts = []
         while chunk:
             if self.decoder.eof:
@@ -95,6 +98,10 @@ class GzipDecoder:
                 self.decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
             parts.append(self.decoder.decompress(chunk))
             chunk = self.decoder.unused_data
+        # A window can finish before the caller asks for another chunk.
+        # Only require the trailer if the whole tar entry was consumed.
+        if self.remaining == 0 and not self.eof:
+            sys.exit("gzip member is truncated")
         return b"".join(parts)
 
     @property
@@ -155,7 +162,9 @@ def stream_statuses(coin, date, hour, seconds):
     url = BASE + f"{coin.lower()}_orders_202512.tar.xz/content"
     member = f"{date}/{coin.lower()}_{hour:02d}.data.gz"
     if MIRROR:
-        return statuses_from(Local(MIRROR / "orders" / member).stdout, seconds)
+        path = MIRROR / "orders" / member
+        with path.open("rb") as fh:
+            return statuses_from(fh, seconds, path.stat().st_size)
     p = curl(url)
     try:
         return read_status_tar(xz_blocks(p.stdout), member, seconds)
@@ -216,7 +225,7 @@ def read_status_tar(blocks, member, seconds):
                 name, size = tar_header(tarbuf[:512])
                 tarbuf = tarbuf[512:]
                 if name == member:
-                    gz = GzipDecoder()
+                    gz = GzipDecoder(size)
                     remaining = size
                 else:
                     skip = (size + 511) // 512 * 512
@@ -261,9 +270,9 @@ def read_status_tar(blocks, member, seconds):
     return kept, t_first, cutoff, opens
 
 
-def statuses_from(fh, seconds):
+def statuses_from(fh, seconds, size=None):
     """The window of a local status member: same rules as the stream."""
-    gz = GzipDecoder()
+    gz = GzipDecoder(size)
     rec = b""
     kept, opens = [], {}
     t_first = cutoff = None
@@ -356,7 +365,7 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     else:
         start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
         p = curl(DIFFS_TAR, (start, start + size - 1))
-    gz = GzipDecoder()
+    gz = GzipDecoder(size)
     buf = b""
     items = []  # (line kept, kind, oid) of the coin, in stream order
     want = b'"coin":"' + coin.encode() + b'"'
@@ -457,7 +466,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     else:
         start, size = find_tar_member(url, f"{date}/{hour}.gz")
         p = curl(url, (start, start + size - 1))
-    gz = GzipDecoder()
+    gz = GzipDecoder(size)
     buf = b""
     out = []
     twap = 0
