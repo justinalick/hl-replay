@@ -195,7 +195,7 @@ class Store:
             "blocks": w.blocks,
             "first_block_time": _iso(top["ts_ns"][0]) if top.height else None,
             "last_block_time": _iso(top["ts_ns"][-1]) if top.height else None,
-            "reconciliation": w.report,
+            "reconciliation": w.report.copy(),
             "note": "Every block passed the book invariants and every event matched its order status and trade. "
             "'block' is a running count inside this window, not a chain height.",
         }
@@ -327,7 +327,7 @@ class Store:
             "fills": fills,
             "pnl": sim.pnl,
             "anomalies": sim.anomalies,
-            "caveats": CAVEATS,
+            "caveats": CAVEATS.copy(),
         }
 
     def queue_position(self, window: str, horizon_blocks: int = 50, **kw: Any) -> dict[str, Any]:
@@ -349,7 +349,7 @@ class Store:
             "truncated": s.blocks_resting > h,
             "note": "One row per block the order rests: size ahead of it at its price and its size left. "
             "Ahead is a lower bound (invisible queue).",
-            "caveats": CAVEATS,
+            "caveats": CAVEATS.copy(),
         }
 
 
