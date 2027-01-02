@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import MAX_PREC, Decimal, DefaultContext, Inexact, Overflow, Rounded, getcontext
+from decimal import MAX_PREC, Decimal, DefaultContext, Inexact, Overflow, Rounded, Underflow, getcontext
 
 
 def _arithmetic():
@@ -24,6 +24,9 @@ def _arithmetic():
         # if the result exceeds even that working range.
         exact.Emax = max(context.Emax, DefaultContext.Emax)
         exact.traps[Overflow] = True
+    # Even this precision has a lower exponent limit. Never publish a
+    # rounded-away trade leg when two finite operands cross that limit.
+    exact.traps[Underflow] = True
     return exact
 
 
