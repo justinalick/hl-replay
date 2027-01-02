@@ -676,7 +676,8 @@ pub fn drop_untouched(book: &Book, events: &[Event]) -> Result<Book, BookError> 
 /// book, and did not count a taker that came to rest.
 ///
 /// # Errors
-/// If the book rejects an event.
+/// If the book rejects an event, or if visible lots summed across
+/// placements with the same ID exceed `u64::MAX` ([`BookError::Capacity`]).
 pub fn visible_fills(
     start: &Book,
     events: &[Event],
@@ -719,6 +720,7 @@ pub fn visible_fills(
             let (traded, _) = event_sizes(&book, e);
             let mut new_fill = traded > 0 && out.contains_key(&e.oid);
             let removed = matches!(e.kind, EventKind::Remove { .. });
+            let mut overflow = false;
             pending.retain_mut(|p| {
                 if p.resting && e.oid == p.oid {
                     // Valid fills never exceed this placement's initial
@@ -740,7 +742,10 @@ pub fn visible_fills(
                         && (worse || e.px == p.px)
                 };
                 if seen {
-                    *out.entry(p.oid).or_default() += p.lots;
+                    let total = out.entry(p.oid).or_default();
+                    let (sum, exceeded) = total.overflowing_add(p.lots);
+                    *total = sum;
+                    overflow |= exceeded;
                     return false;
                 }
                 if removed {
@@ -771,6 +776,9 @@ pub fn visible_fills(
                 });
             }
             book.apply(e)?;
+            if overflow {
+                return Err(BookError::Capacity);
+            }
         }
         (at, index) = (b.end, index + 1);
     }
