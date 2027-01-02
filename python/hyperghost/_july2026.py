@@ -240,8 +240,12 @@ def _until(blocks, begin, cutoff, time_ns, error, seen):
         if not confirming and times and max(times) >= edge:
             for i, stamp in enumerate(times):
                 if stamp >= edge and time_ns(stamp.decode()) >= cutoff:
-                    times = times[:i + 2]
-                    text = b"".join(text.splitlines(keepends=True)[:i + 2])
+                    # Slice physical rows first. A missing timestamp on the
+                    # confirmation must not borrow one from a later row.
+                    rows = text.split(b"\n", i + 2)
+                    if len(rows) == i + 3:
+                        text = b"\n".join(rows[:-1]) + b"\n"
+                        times = _BLOCK_TIME.findall(text)
                     break
         if len(times) != text.count(b"\n"):
             raise error("a line without a block time")

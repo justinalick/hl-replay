@@ -12,7 +12,7 @@ from hyperghost import _july2026, data
 
 
 @pytest.mark.parametrize("split", [1, 2, 3, 4, 5])
-@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("restart", [False, True, "missing", "later"])
 def test_short_window_restart(tmp_path, monkeypatch, split, restart):
     start = "2026-07-19T00:00Z"
     t = data._parse_start(start)
@@ -28,9 +28,13 @@ def test_short_window_restart(tmp_path, monkeypatch, split, restart):
 
     # A rewind immediately after cutoff matters. A later one lies
     # beyond this short fetch's lookahead, as for order statuses.
-    stamps = ["00:00", "00:59", "01:00", "00:58" if restart else "01:01", "00:57"]
+    stamps = ["00:00", "00:59", "01:00", "00:58" if restart is True else "01:01", "00:57"]
     lines = [(f'{{"block_number":{i},"block_time":"2026-07-19T00:{stamp}","user":"0x01",'
               f'"oid":{i},"coin":"BTC","raw_book_diff":"remove"}}\n').encode() for i, stamp in enumerate(stamps)]
+    if restart == "missing":
+        lines[3] = b"{}\n"
+    elif restart == "later":
+        lines[4] = b"{}\n"
     store("book_diffs", b"".join(lines))
     store("trades", b"")
     store("order_statuses", b"".join(((int(t.timestamp()) + s) * 10**9).to_bytes(8, "little") + bytes(62)
@@ -42,8 +46,9 @@ def test_short_window_restart(tmp_path, monkeypatch, split, restart):
     def fetch():
         return data.fetch_july_2026("BTC", start, minutes=1, dest=tmp_path)
 
-    if restart:
-        with pytest.raises(data.DatasetError, match="back in time"):
+    if restart is True or restart == "missing":
+        reason = "back in time" if restart is True else "without a block time"
+        with pytest.raises(data.DatasetError, match=reason):
             fetch()
         assert not list(tmp_path.iterdir())
     else:
