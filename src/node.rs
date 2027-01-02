@@ -817,12 +817,30 @@ pub(crate) fn read_checkpoint_markets<'a>(
     markets: impl Iterator<Item = (&'a str, Scale)>,
     height: Option<u64>,
 ) -> Result<Vec<Checkpoint>, NodeError> {
+    read_checkpoint_group(path, markets, height)?.markets
+}
+
+/// Height and outer structure must be valid before selecting a replay
+/// window. A market may have been listed after an earlier snapshot.
+pub(crate) struct CheckpointGroup {
+    pub height: u64,
+    pub markets: Result<Vec<Checkpoint>, NodeError>,
+}
+
+pub(crate) fn read_checkpoint_group<'a>(
+    path: &Path,
+    markets: impl Iterator<Item = (&'a str, Scale)>,
+    height: Option<u64>,
+) -> Result<CheckpointGroup, NodeError> {
     let mut text = String::new();
     open(path)?.read_to_string(&mut text)?;
     let view = CheckpointView::parse(&text, height)?;
-    markets
-        .map(|(coin, scale)| view.market(coin, scale))
-        .collect()
+    Ok(CheckpointGroup {
+        height: view.height,
+        markets: markets
+            .map(|(coin, scale)| view.market(coin, scale))
+            .collect(),
+    })
 }
 
 struct CheckpointView<'a> {
