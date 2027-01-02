@@ -60,6 +60,8 @@ class Frame:
 
 @dataclass(frozen=True, slots=True)
 class State:
+    """Account snapshot. Versions may repeat but must not decrease within a run."""
+
     position: int
     working: tuple[str, ...]
     version: int
@@ -178,6 +180,14 @@ class Replay:
             units(ctx.best_ask, 6 - self.decimals),
         ):
             raise ValueError("wrong replay frame")
+        # Shadow reads the journal's nonnegative, increasing version.
+        # An unchanged account may span multiple market updates.
+        try:
+            version = integer(state.version)
+        except ValueError:
+            raise ValueError("invalid replay account version") from None
+        if self.trace and version < self.trace[-1][1].version:
+            raise ValueError("wrong replay account version")
         actions = decide(self.policy, frame, state)
         self.trace.append((frame, state, actions))
         if actions:
