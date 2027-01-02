@@ -133,8 +133,8 @@ class Stretches:
             del session
             yield s
             if s._first is not None:  # not wanted: still find out where it ends
-                for _ in s:
-                    pass
+                for window in s:
+                    del window  # release its events before loading the next hour
             if not s.done:
                 raise RuntimeError("iterate over a stretch to its end before asking for the next")
             self.runs.append({"from": s.start, "hours": len(s.hours), "ended": s.ended})
