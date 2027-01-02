@@ -295,12 +295,18 @@ class Scanner:
         self.clock = clock
         self.suppress = suppress_catchup
         self.rules = ruleset(rules)
+        # No rule can observe a rolling window for an excluded market.
+        self.scope = None
+        if self.rules and all("coins" in r for r in self.rules):
+            self.scope = {coin for r in self.rules for coin in r["coins"]}
         self.markets = defaultdict(Market)
 
     def step(self, e):
         c, k = e["coin"], e["kind"]
         if k == "gap":
             self.markets.pop(c, None)
+            return []
+        if self.scope is not None and c not in self.scope:
             return []
         if e["data"].get("bootstrap"):
             return []
