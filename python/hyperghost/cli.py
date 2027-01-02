@@ -31,12 +31,14 @@ def run(args: Sequence[str]) -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        return _cli(args)
+        for arg in args:
+            arg.encode("utf-8")
     except UnicodeEncodeError:
         # POSIX argv can contain undecodable bytes, which the native
         # command's UTF-8 strings cannot represent.
         print("error: command arguments must be valid UTF-8", file=sys.stderr)
         return 2
+    return _cli(args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

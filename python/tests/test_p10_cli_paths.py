@@ -28,3 +28,12 @@ def test_byte_pathlike_in_process(capfd):
 
     assert cli.run(["check", Fixture(), "--json"]) == 0
     assert '"problems": 0' in capfd.readouterr().out
+
+
+def test_nonargument_encoding_error(monkeypatch):
+    def failed_output(args):
+        raise UnicodeEncodeError("ascii", "é", 0, 1, "output")
+
+    monkeypatch.setattr(cli, "_cli", failed_output)
+    with pytest.raises(UnicodeEncodeError):
+        cli.run(["check"])
