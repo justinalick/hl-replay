@@ -121,10 +121,20 @@ class ShadowLimits:
             for positive in self._unbound_sides[client]:
                 if (indexed[client].oid, not positive) in sides:
                     raise ValueError("unbound order execution identity conflict")
+        # A compacted terminal row still owns its venue ID. The local
+        # journal need never have seen the disputed client.
+        owners = {}
         for client, ids in self._terminal_ids.items():
             current = indexed.get(client)
             if len(ids) != 1 or (current and current.oid not in ids):
                 raise ValueError("disputed terminal venue identity conflict")
+            oid = next(iter(ids))
+            if owners.setdefault(oid, client) != client:
+                raise ValueError("disputed terminal venue identity conflict")
+        if owners:
+            for order in view.orders:
+                if owners.get(order.oid, order.client) != order.client:
+                    raise ValueError("disputed terminal venue identity conflict")
         for key, intent in self._pending.items():
             if key in indexed:
                 order = indexed[key]
