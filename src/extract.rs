@@ -832,7 +832,16 @@ impl Archive {
         {
             return Err(invalid("archive segments do not cover its declared range"));
         }
+        // Each interval is verified separately. Missing statuses would
+        // silently switch that interval to replay without order types.
+        let statuses = m.totals.contains_key(Stream::Statuses.name());
         for (s, pair) in m.segments.iter().zip(m.checkpoints.windows(2)) {
+            if s.statuses.is_some() != statuses {
+                return Err(invalid(format!(
+                    "archive segment {}..={} disagrees with status stream totals",
+                    s.from, s.to
+                )));
+            }
             if pair[0].height.checked_add(1) != Some(s.from)
                 || s.to != pair[1].height
                 || s.from > s.to
