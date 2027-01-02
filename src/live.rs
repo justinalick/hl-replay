@@ -1644,7 +1644,7 @@ pub struct Live {
     /// Notes found outside a poll, handed out by the next one.
     queued: Vec<Note>,
     /// Info-server snapshots this view wrote, by height.
-    own_snapshots: BTreeMap<u64, PathBuf>,
+    own_snapshots: BTreeMap<u64, SnapshotFile>,
     /// Checkpoint files that could not be read, as they were then: read
     /// again if they change (one still being written when first seen).
     unreadable: FxHashMap<PathBuf, FileStamp>,
@@ -1662,7 +1662,7 @@ pub struct Live {
     counts: LiveCounts,
     last_block: Option<Instant>,
     apply_span: Option<(u64, Instant, Instant)>,
-    snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
+    snapshot_job: Option<Receiver<SnapshotResult>>,
     stall_noted: Option<(Stream, u64)>,
     scratch: Vec<Event>,
     stats: Stats,
@@ -3411,7 +3411,7 @@ impl Live {
         if self.cfg.prune_snapshots && matches!(self.health, Health::Resyncing { .. }) {
             // Too old to seed from, for this run or the next.
             for (_, p) in split_below(&mut self.own_snapshots, need) {
-                let _ = std::fs::remove_file(p);
+                p.remove_if_owned();
             }
         }
         let Some((h, path)) = pick else { return };
@@ -3453,7 +3453,11 @@ impl Live {
         let cks = match r {
             Ok(c) => c,
             Err(reason) => {
-                if self.own_snapshots.get(&h) == Some(&path) {
+                if self
+                    .own_snapshots
+                    .get(&h)
+                    .is_some_and(|s| s.path == path && s.matches())
+                {
                     // Cut short by the info server: worth nothing, and in
                     // the way of a whole one at the same height.
                     self.own_snapshots.remove(&h);
@@ -3482,8 +3486,8 @@ impl Live {
         }
     }
 
-    fn note_own_snapshot(&mut self, p: PathBuf) {
-        if let Some(h) = height_in_name(&p) {
+    fn note_own_snapshot(&mut self, p: SnapshotFile) {
+        if let Some(h) = height_in_name(&p.path) {
             self.own_snapshots.insert(h, p);
             // Files asked to be kept are never listed, so no later run
             // takes them for abandoned ones.
@@ -3496,14 +3500,15 @@ impl Live {
     /// Rewrite the list of info-server snapshots in the checkpoint
     /// directory: this view's, and those listed by others that `keep`.
     /// It is how a later run knows which files an earlier one left.
-    fn write_manifest(&self, keep: impl Fn(&str) -> bool) {
+    fn write_manifest(&self, keep: impl Fn(&Path) -> bool) {
         let path = self.cfg.checkpoints.join(MANIFEST);
-        let mut names: std::collections::BTreeSet<String> = self
+        let names: std::collections::BTreeSet<String> = self
             .own_snapshots
             .values()
-            .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+            .chain(manifest(&path).iter().filter(|file| keep(&file.path)))
+            .filter(|file| file.matches())
+            .filter_map(SnapshotFile::entry)
             .collect();
-        names.extend(manifest(&path).into_iter().filter(|n| keep(n)));
         let mut text = names.into_iter().collect::<Vec<_>>().join("\n");
         text.push('\n');
         // Losing the list only means files are kept.
@@ -3520,20 +3525,21 @@ impl Live {
             return;
         }
         for (_, p) in split_below(&mut self.own_snapshots, h) {
-            let _ = std::fs::remove_file(p);
+            p.remove_if_owned();
         }
         // Those an earlier run listed and left when it ended. A view still
         // running prunes its own within about one interval, so only old
         // files are abandoned.
         let abandoned = (self.cfg.snapshot_every * 3).max(ABANDONED);
         let dir = &self.cfg.checkpoints;
-        for n in manifest(&dir.join(MANIFEST)) {
-            let p = dir.join(&n);
-            if height_in_name(&p).is_some_and(|k| k < h) && older_than(&p, abandoned) {
-                let _ = std::fs::remove_file(p);
+        for file in manifest(&dir.join(MANIFEST)) {
+            if height_in_name(&file.path).is_some_and(|k| k < h)
+                && older_than(&file.path, abandoned)
+            {
+                file.remove_if_owned();
             }
         }
-        self.write_manifest(|n| dir.join(n).exists());
+        self.write_manifest(Path::exists);
     }
 
     fn trim_log(&mut self, h: u64) {
@@ -3692,13 +3698,55 @@ fn drop_front(log: &mut Vec<Event>, n: usize) {
 }
 
 /// Take the entries below `h` out of `m`.
-fn split_below(m: &mut BTreeMap<u64, PathBuf>, h: u64) -> BTreeMap<u64, PathBuf> {
+fn split_below(m: &mut BTreeMap<u64, SnapshotFile>, h: u64) -> BTreeMap<u64, SnapshotFile> {
     let keep = m.split_off(&h);
     std::mem::replace(m, keep)
 }
 
+// On Unix, remember the file published by the node, not just its name.
+// A publisher can replace that name before this view (or a later run)
+// prunes it. Legacy lists have only names, as do non-Unix publications.
+struct SnapshotFile {
+    path: PathBuf,
+    identity: Option<String>,
+}
+
+impl SnapshotFile {
+    #[cfg(unix)]
+    fn identity(p: &Path) -> io::Result<Option<String>> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(p)?;
+        Ok(Some(format!("{}:{}", meta.dev(), meta.ino())))
+    }
+
+    #[cfg(not(unix))]
+    fn identity(_: &Path) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn matches(&self) -> bool {
+        self.identity.is_none() || Self::identity(&self.path).is_ok_and(|id| id == self.identity)
+    }
+
+    fn remove_if_owned(&self) {
+        if self.matches() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn entry(&self) -> Option<String> {
+        let name = self.path.file_name()?.to_str()?;
+        Some(match &self.identity {
+            Some(id) => format!("{name}\t{id}"),
+            None => name.to_owned(),
+        })
+    }
+}
+
+type SnapshotResult = Result<(SnapshotFile, bool), String>;
+
 /// List, in the checkpoint directory, of the info-server snapshots live
-/// mode wrote there: one file name a line.
+/// mode wrote there: one file name and optional tab-separated identity per line.
 const MANIFEST: &str = ".hyperghost-snapshots";
 /// The same list as versions up to 0.12.0 named it.
 const OLD_MANIFEST: &str = ".hl-replay-snapshots";
@@ -3710,16 +3758,21 @@ const ABANDONED: Duration = Duration::from_secs(3_600);
 /// Names in a snapshot list that live mode could have written: never a
 /// path, or another kind of file. Reads the list of an older version if
 /// there is no newer one.
-fn manifest(p: &Path) -> Vec<String> {
+fn manifest(p: &Path) -> Vec<SnapshotFile> {
     std::fs::read_to_string(p)
         .or_else(|_| std::fs::read_to_string(p.with_file_name(OLD_MANIFEST)))
         .unwrap_or_default()
         .lines()
-        .filter(|n| {
-            n.strip_suffix(SNAPSHOT_SUFFIX)
-                .is_some_and(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_digit()))
+        .filter_map(|line| {
+            let (name, identity) = line
+                .split_once('\t')
+                .map_or((line, None), |(n, id)| (n, Some(id.to_owned())));
+            let h = name.strip_suffix(SNAPSHOT_SUFFIX)?;
+            (!h.is_empty() && h.bytes().all(|c| c.is_ascii_digit())).then(|| SnapshotFile {
+                path: p.with_file_name(name),
+                identity,
+            })
         })
-        .map(str::to_owned)
         .collect()
 }
 
@@ -3768,13 +3821,13 @@ fn connect(addr: &str) -> io::Result<std::net::TcpStream> {
 ///
 /// A description of what failed.
 pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
-    take_info_snapshot(addr, dir).map(|(p, _)| p)
+    take_info_snapshot(addr, dir).map(|(p, _)| p.path)
 }
 
 /// [`info_snapshot`], and whether this call created the file: `false` when
 /// a file of that name was already there, which is kept as it is (so
 /// pruning never deletes a file live mode did not write).
-fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String> {
+fn take_info_snapshot(addr: &str, dir: &Path) -> SnapshotResult {
     // The node may run in another directory, so it gets the real path. The
     // caller gets the path under the directory as given, which is how the
     // directory scan names the file; behind a symlink the two differ.
@@ -3817,6 +3870,10 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     };
     let name = format!("{height}{SNAPSHOT_SUFFIX}");
     let out = dir.join(&name);
+    let snapshot = SnapshotFile {
+        path: given.join(name),
+        identity: SnapshotFile::identity(&tmp).map_err(|e| e.to_string())?,
+    };
     // A hard link fails if `out` exists, so a file already there (another
     // view's, or one the user filed under this name) is never replaced.
     // Where links are not supported, fall back to checking first.
@@ -3826,11 +3883,11 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
         Err(_) if out.exists() => false,
         Err(_) => {
             std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
-            return Ok((given.join(name), true));
+            return Ok((snapshot, true));
         }
     };
     let _ = std::fs::remove_file(&tmp);
-    Ok((given.join(name), created))
+    Ok((snapshot, created))
 }
 
 /// Longest answer taken from the info server. The snapshot goes to a file, so
@@ -4494,9 +4551,21 @@ mod tests {
             "12.l4_snapshot.json\n../13.l4_snapshot.json\nmine.json\n.l4_snapshot.json\n",
         )
         .unwrap();
-        assert_eq!(manifest(&p), ["12.l4_snapshot.json"]);
+        assert_eq!(
+            manifest(&p)
+                .iter()
+                .filter_map(SnapshotFile::entry)
+                .collect::<Vec<_>>(),
+            ["12.l4_snapshot.json"]
+        );
         std::fs::rename(&p, dir.path().join(OLD_MANIFEST)).unwrap();
-        assert_eq!(manifest(&p), ["12.l4_snapshot.json"]);
+        assert_eq!(
+            manifest(&p)
+                .iter()
+                .filter_map(SnapshotFile::entry)
+                .collect::<Vec<_>>(),
+            ["12.l4_snapshot.json"]
+        );
     }
 
     fn gz(text: &[u8]) -> Vec<u8> {

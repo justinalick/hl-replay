@@ -346,6 +346,41 @@ fn restarts_do_not_leave_snapshots_behind() {
     assert!(mine.exists(), "the user's file was deleted");
 }
 
+/// An operator can publish a replacement under a name that once belonged
+/// to this view. Even an old replacement must survive abandoned-file cleanup.
+#[cfg(unix)]
+#[test]
+fn pruning_preserves_republished_snapshots() {
+    for restart in [false, true] {
+        let n = Node::new();
+        n.write_both("16", SEED + 1, SEED + 100);
+        let mut cfg = n.cfg();
+        cfg.info_server = Some(info_server(
+            Arc::new(AtomicU64::new(SEED)),
+            Arc::new(AtomicU64::new(0)),
+        ));
+        let mut live = Live::open(cfg).unwrap();
+        let mut notes = Vec::new();
+        poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+        let seed = n.ck().join(format!("{SEED}.l4_snapshot.json"));
+        let replacement = n.ck().join("replacement.tmp");
+        fs::copy(&seed, &replacement).unwrap();
+        age(&replacement, Duration::from_secs(7_200));
+        fs::rename(&replacement, &seed).unwrap();
+        if restart {
+            drop(live);
+            live = Live::open(n.cfg()).unwrap();
+            poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+        }
+        n.write_both("16", SEED + 101, END);
+        fs::write(n.ck().join(format!("{END}.json")), checkpoint_json(END)).unwrap();
+        poll_until(&mut live, &mut notes, |l, _| {
+            l.health() == &Health::Serving { verified: END }
+        });
+        assert!(seed.exists(), "deleted replacement, restart={restart}");
+    }
+}
+
 /// Snapshots a run was told to keep are not abandoned ones.
 #[test]
 fn kept_snapshots_stay_kept() {
