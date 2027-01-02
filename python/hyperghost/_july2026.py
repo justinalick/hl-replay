@@ -18,6 +18,7 @@ import re
 import shutil
 import tempfile
 import warnings
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import groupby
@@ -429,14 +430,12 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
                     src.close()
 
         src, outs = sources(), {}
-        try:
+        with ExitStack() as stack:
+            stack.callback(src.close)
             for c in who:
                 outs[c] = d._GzipOut(paths[c][kind], compresslevel)
+                stack.callback(outs[c].close)
             return read(src, outs)
-        finally:
-            src.close()
-            for out in outs.values():
-                out.close()
 
     try:
         for c in todo:
