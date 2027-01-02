@@ -168,6 +168,11 @@ class Replay:
                 or frame.epoch != prev.epoch
             ):
                 raise ValueError("wrong replay frame generation")
+            if (
+                frame.received_ns < prev.received_ns
+                or frame.verified < prev.verified
+            ):
+                raise ValueError("wrong replay frame progress")
         if frame.exchange_ns != ctx.ts_ns or (frame.bid, frame.ask) != (
             units(ctx.best_bid, 6 - self.decimals),
             units(ctx.best_ask, 6 - self.decimals),
