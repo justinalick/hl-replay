@@ -3,7 +3,7 @@
 //! one at a time, gives the seed, the events and the book of the whole.
 
 use hyperghost::oxford::diff::parse_diffs;
-use hyperghost::oxford::hours::{Carried, Edges, older_orders};
+use hyperghost::oxford::hours::{Carried, Edges, older_orders, reachable_windows};
 use hyperghost::oxford::{
     Later, RawDiff, StatusRecord, Trade, join, join_with, parse_statuses, parse_trades, read_gz,
 };
@@ -69,6 +69,10 @@ fn a_window_cut_in_pieces_replays_like_the_whole() {
             .map(|p| Edges::new(&join(&p.diffs, &p.statuses, &p.trades, scale), &p.statuses))
             .collect();
         let (later, reach) = older_orders(&edges.iter().collect::<Vec<_>>());
+        for start in 0..=edges.len() {
+            let rest: Vec<_> = edges[start..].iter().collect();
+            assert_eq!(reachable_windows(&rest), older_orders(&rest).1);
+        }
         assert_eq!(reach, pieces.len());
         assert_ne!(later.seeds.len(), 0);
 
@@ -114,5 +118,6 @@ fn a_missing_piece_is_never_carried_over() {
         .map(|p| Edges::new(&join(&p.diffs, &p.statuses, &p.trades, scale), &p.statuses))
         .collect();
     let (_, reach) = older_orders(&edges.iter().collect::<Vec<_>>());
+    assert_eq!(reachable_windows(&edges.iter().collect::<Vec<_>>()), reach);
     assert_eq!(reach, 3, "orders placed in the missing piece show it");
 }

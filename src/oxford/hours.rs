@@ -120,8 +120,20 @@ impl Edges {
 #[must_use]
 pub fn older_orders(windows: &[&Edges]) -> (Later, usize) {
     let mut later = Later::default();
+    let count = scan(windows, Some(&mut later));
+    (later, count)
+}
+
+/// Number of consecutive windows accepted by [`older_orders`], without
+/// collecting seed orders, queue evidence or placement times.
+#[must_use]
+pub fn reachable_windows(windows: &[&Edges]) -> usize {
+    scan(windows, None)
+}
+
+fn scan(windows: &[&Edges], mut evidence: Option<&mut Later>) -> usize {
     let Some(first) = windows.first() else {
-        return (later, 0);
+        return 0;
     };
     // Every order known to rest before the first window.
     let mut older: FxHashSet<u64> = first.seeds.iter().map(|s| s.oid).collect();
@@ -138,28 +150,30 @@ pub fn older_orders(windows: &[&Edges]) -> (Later, usize) {
                 .iter()
                 .any(|s| older.contains(&s.oid) || !first.is_older(s))
         {
-            return (later, i);
+            return i;
         }
         older.extend(new.iter().map(|s| s.oid));
-        later.seeds.extend(new.into_iter().copied());
-        for s in w.seeds.iter().filter(|s| older.contains(&s.oid)) {
-            if let Some(at) = s.created_ns {
-                later.placed.entry(s.oid).or_insert((at, s.triggered));
+        if let Some(later) = evidence.as_deref_mut() {
+            later.seeds.extend(new.into_iter().copied());
+            for s in w.seeds.iter().filter(|s| older.contains(&s.oid)) {
+                if let Some(at) = s.created_ns {
+                    later.placed.entry(s.oid).or_insert((at, s.triggered));
+                }
+                if w.post_only.contains(&s.oid) {
+                    later.post_only.insert(s.oid);
+                }
             }
-            if w.post_only.contains(&s.oid) {
-                later.post_only.insert(s.oid);
-            }
+            let of_older = w.of_seeds.iter().filter(|e| older.contains(&e.oid));
+            later.events.extend(of_older);
+            later.paid |= w.paid;
         }
-        let of_older = w.of_seeds.iter().filter(|e| older.contains(&e.oid));
-        later.events.extend(of_older);
-        later.paid |= w.paid;
         for s in &w.seeds {
             live.remove(&s.oid);
         }
         live.extend(&w.left);
         last = w.span.map(|s| s.1).or(last);
     }
-    (later, windows.len())
+    windows.len()
 }
 
 /// The book a window ended with, to carry into the next.
