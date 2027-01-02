@@ -693,6 +693,8 @@ struct Tail {
     spare: Vec<u8>,
     /// Blocks before this are skipped.
     start: u64,
+    /// Highest block skipped while looking for the start of the log.
+    skipped: Option<u64>,
     /// Next block expected, once the first is read.
     next: Option<u64>,
     /// Copy hashes in arrival order. Each contiguous run stores just its
@@ -733,6 +735,7 @@ impl Tail {
             partial: Vec::new(),
             spare: Vec::new(),
             start: 0,
+            skipped: None,
             next: None,
             hashes: VecDeque::new(),
             runs: VecDeque::new(),
@@ -759,6 +762,7 @@ impl Tail {
         }
         let pick = pick.unwrap_or(0);
         self.start = from;
+        self.skipped = None;
         self.next = None;
         self.hashes.clear();
         self.runs.clear();
@@ -1003,6 +1007,7 @@ impl Tail {
         };
         self.last_line = Instant::now();
         if b < self.start {
+            self.skipped = Some(self.skipped.map_or(b, |h| h.max(b)));
             return;
         }
         let next = *self.next.get_or_insert(b);
@@ -1635,6 +1640,8 @@ pub struct Live {
     health: Health,
     /// Checkpoint files by height, not yet used.
     pending: BTreeMap<u64, PathBuf>,
+    /// Earliest candidate seed while checking a compressed start.
+    archive_floor: Option<u64>,
     tried: FxHashSet<PathBuf>,
     loading: Option<Receiver<Loaded>>,
     verifying: Option<verification::Verification>,
@@ -1766,6 +1773,7 @@ impl Live {
                 need: 0,
             },
             pending: BTreeMap::new(),
+            archive_floor: None,
             tried: FxHashSet::default(),
             loading: None,
             verifying: None,
@@ -1813,11 +1821,13 @@ impl Live {
             .find_map(|p| first_block(p).transpose())
             .transpose()?;
         let mut newest = None;
+        let mut compressed = false;
         let mut tip = None;
         for p in files.iter().rev() {
             if let Some(b) = first_block(p)? {
                 newest = Some(b);
-                if live.pending.len() > 1 && growing(p) {
+                compressed = !growing(p);
+                if live.pending.len() > 1 && !compressed {
                     tip = last_complete_block(p)?;
                 }
                 break;
@@ -1839,8 +1849,18 @@ impl Live {
             }
         }
         let from = seed.map_or_else(|| newest.unwrap_or(0), |h| h + 1);
-        // Older checkpoints can't seed: the log starts after them.
-        live.pending.retain(|&h, _| h + 1 >= from);
+        // A compressed hour has no cheap backward probe. Keep alternatives
+        // until the normal validated read proves the requested start exists.
+        if compressed
+            && seed
+                .zip(newest)
+                .is_some_and(|(h, b)| h >= b && !live.own_snapshots.contains_key(&h))
+            && candidates.next().is_some()
+        {
+            live.archive_floor = first_diff.map(|b| b.saturating_sub(1));
+        }
+        let floor = live.archive_floor.unwrap_or(from.saturating_sub(1));
+        live.pending.retain(|&h, _| h >= floor);
         let wake = live.waker();
         for t in &mut live.tails {
             t.archive_wake.clone_from(&wake);
@@ -2467,7 +2487,10 @@ impl Live {
                 &mut p.notes,
                 &mut trouble,
             );
-            if read_result.is_err() {
+            // Do not consume peers at a provisional start. Their archive
+            // checks still run in parallel.
+            if read_result.is_err() || (i == 0 && self.archive_floor.is_some() && t.next.is_none())
+            {
                 break;
             }
         }
@@ -2486,10 +2509,47 @@ impl Live {
         // Reads already consumed the offending records. Persist their
         // barriers before returning an I/O error, even on the same tail.
         read_result?;
+        if let Some(floor) = self.archive_floor {
+            self.resolve_archive_start(floor)?;
+        }
         self.join(&mut p, single)?;
         self.check_stall(&mut p.notes);
         self.try_checkpoint(&mut p.notes);
         Ok(p)
+    }
+
+    /// Only retry at EOF, never while a validator or a bounded read is
+    /// still in progress. No stream has accepted a record on this path.
+    fn resolve_archive_start(&mut self, floor: u64) -> io::Result<()> {
+        let diffs = &self.tails[0];
+        if diffs.next.is_none() {
+            if diffs.archive.is_some()
+                || (diffs.src.is_some() && diffs.read_state != ReadState::Drained)
+            {
+                return Ok(());
+            }
+            if let Some(tip) = diffs.skipped.filter(|&b| b > floor) {
+                if let Some((&h, _)) = self.pending.range(floor..tip).next_back() {
+                    // Commit the new position only if every seek succeeds.
+                    let mut tails = Vec::with_capacity(self.tails.len());
+                    for old in &self.tails {
+                        let mut tail = Tail::new(old.stream, old.dir.clone());
+                        tail.archive_wake.clone_from(&old.archive_wake);
+                        tail.cpus = old.cpus;
+                        tail.seek(h + 1)?;
+                        tails.push(tail);
+                    }
+                    self.tails = tails;
+                    // The new read will position any malformed records
+                    // relative to the actual seed, not the tentative one.
+                    self.faults.clear();
+                }
+            }
+        }
+        let from = self.tails[0].start;
+        self.pending.retain(|&h, _| h + 1 >= from);
+        self.archive_floor = None;
+        Ok(())
     }
 
     /// Call [`Self::poll`] until `until` (or forever), waiting
