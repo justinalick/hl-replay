@@ -42,7 +42,7 @@ import shutil
 import struct
 import tempfile
 import zlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -678,6 +678,77 @@ def _node_files(manifest, name):
     return [f for rows in by.values() for f in rows]
 
 
+@contextmanager
+def _node_publish_lock(out):
+    """Serialize only filesystem commits. Downloads may overlap."""
+    if os.name == "nt":
+        import msvcrt
+
+        # O_TEMPORARY shares deletion and removes the file on last close.
+        fd = os.open(out / ".publish", os.O_RDWR | os.O_CREAT | os.O_TEMPORARY)
+    else:
+        import fcntl
+
+        fd = os.open(out, os.O_RDONLY)
+    try:
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _node_manifest_bytes(out):
+    try:
+        return (out / "manifest.json").read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _node_file_stamp(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _publish_node(out, stage, pending, previous, reused):
+    manifest = stage / "manifest.json"
+    with _node_publish_lock(out):
+        current = _node_manifest_bytes(out)
+        if current != previous and current != manifest.read_bytes():
+            raise FetchError(f"{out}/manifest.json changed during download; retry the fetch")
+        # A partial fetch can restore the original manifest without
+        # restoring every file. Rehash only cache hits that changed.
+        for target, stamp, digest in reused:
+            if _node_file_stamp(target) != stamp and _sha256(target) != digest:
+                raise FetchError(f"{target} changed during download; retry the fetch")
+        # Save the prior files before replacing any. Hard links do not
+        # duplicate large streams. Fall back to copies on e.g. exFAT.
+        backup = stage / ".previous"
+        backup.mkdir()
+        for target in pending:
+            if target.exists():
+                try:
+                    os.link(target, backup / target.name)
+                except OSError:
+                    shutil.copy2(target, backup / target.name)
+        replaced = []
+        try:
+            for target in pending:
+                os.replace(stage / target.name, target)
+                replaced.append(target)
+            os.replace(manifest, out / "manifest.json")
+        except OSError:
+            for target in reversed(replaced):
+                saved = backup / target.name
+                if saved.exists():
+                    os.replace(saved, target)
+                else:
+                    target.unlink()
+            raise
+
+
 def fetch_node(
     market: str,
     day: str,
@@ -710,7 +781,10 @@ def fetch_node(
     it came from); a file already in ``dest`` with the right SHA-256 is kept, so
     an interrupted fetch resumes. Files go to ``dest/<market>-<day>/``.
     Nothing is left half-written: each file is written to a temporary
-    name and renamed once it checks out.
+    name and renamed once it checks out. Refreshes stage replacements until
+    the selected files verify. A competing revision can require a retry.
+    Paths refer to the current cache, so use separate destinations when
+    reading different revisions concurrently.
     """
     base = base_url if base_url is not None else NODE_DATASET_URL
     if base is None:
@@ -752,15 +826,24 @@ def fetch_node(
         files = keep
     out = Path(dest) / name
     out.mkdir(parents=True, exist_ok=True)
-    for f in files:
-        rel = f["path"]
-        target = out / rel
-        if target.exists() and target.stat().st_size == f["bytes"] and _sha256(target) == f["sha256"]:
-            continue
-        # A concurrent fetch for this same file must never open our
-        # staging file or write through it after it has been published.
-        with tempfile.TemporaryDirectory(prefix=".download.", dir=out) as stage:
-            tmp = Path(stage) / rel
+    previous = _node_manifest_bytes(out)
+    document = json.dumps(m, indent=1) + "\n"
+    resuming = previous is None or previous == document.replace("\n", os.linesep).encode()
+    pending, reused = [], []
+    with tempfile.TemporaryDirectory(prefix=".download.", dir=out) as directory:
+        stage = Path(directory)
+        # On expansion, kit uses the diff file to discover each interval.
+        # Complete its other streams and checkpoints before making it visible.
+        downloads = sorted(files, key=lambda f: f["stream"] == "diffs") if previous else files
+        for f in downloads:
+            rel = f["path"]
+            target = out / rel
+            if target.exists():
+                stamp = _node_file_stamp(target)
+                if stamp[0] == f["bytes"] and _sha256(target) == f["sha256"]:
+                    reused.append((target, stamp, f["sha256"]))
+                    continue
+            tmp = stage / rel
             h, n = hashlib.sha256(), 0
             with open(tmp, "wb") as fh:
                 for chunk in src.chunks(f"{name}/{rel}"):
@@ -771,11 +854,17 @@ def fetch_node(
                 raise FetchError(f"{name}/{rel}: got {n} bytes with SHA-256 {h.hexdigest()}, the manifest says "
                                  f"{f['bytes']} bytes with {f['sha256']}: the mirror is damaged or changed; "
                                  "try another base_url")
-            os.replace(tmp, target)
-    with tempfile.TemporaryDirectory(prefix=".manifest.", dir=out) as stage:
-        staged = Path(stage) / "manifest.json"
-        staged.write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
-        os.replace(staged, out / "manifest.json")
+            # Preserve resumable downloads, without overwriting
+            # another fetch's files or exposing part of a refresh.
+            if resuming:
+                with _node_publish_lock(out):
+                    if not target.exists() and _node_manifest_bytes(out) == previous:
+                        os.replace(tmp, target)
+                        reused.append((target, _node_file_stamp(target), f["sha256"]))
+                        continue
+            pending.append(target)
+        (stage / "manifest.json").write_text(document, encoding="utf-8")
+        _publish_node(out, stage, pending, previous, reused)
     by = {s: [str(out / f["path"]) for f in files if f["stream"] == s] for s in _NODE_STREAMS}
     return {
         "diffs": by["diffs"],
