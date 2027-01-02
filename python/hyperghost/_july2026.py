@@ -278,10 +278,14 @@ def _statuses(chunks, begin, cutoff, out, error):
             if ts < st["last"]:
                 raise error("order statuses go back in time: the dataset's node restarted in this hour and wrote "
                             "some blocks twice. Pick another hour")
-            st["last"] = ts
-            if ts >= cutoff:
+            # As in _until, check the next record for an immediate restart
+            # before trusting the cutoff, even across a chunk boundary.
+            if st["last"] >= cutoff:
                 done = True
                 break
+            st["last"] = ts
+            if ts >= cutoff:
+                continue
             if ts < begin:
                 continue
             if st["kept_from"] is None:
