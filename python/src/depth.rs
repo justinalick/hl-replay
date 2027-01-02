@@ -108,8 +108,11 @@ impl Samples {
             for (side, label) in [(Side::Bid, "bid"), (Side::Ask, "ask")] {
                 let mut original = Vec::new();
                 let mut remaining = Vec::new();
-                for (px, _) in self.start.book.levels_best_first(side).take(self.levels) {
-                    for (id, sz) in self.start.book.level_orders(side, px) {
+                for (px, level) in self.start.book.levels_best_first(side).take(self.levels) {
+                    // Stream the FIFO queue directly into the two output columns.
+                    original.reserve(level.count as usize);
+                    remaining.reserve(level.count as usize);
+                    for (id, sz) in self.start.book.iter_level_orders(side, px) {
                         // An ID added after the sampled cut is a replacement.
                         let later = if self
                             .end
