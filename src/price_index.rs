@@ -52,6 +52,20 @@ impl<K: Copy + Eq> PriceIndex<K> {
         self.side(side).entry(px).or_default().push(key);
     }
 
+    pub(crate) fn level_count(&self) -> usize {
+        self.bids.len() + self.asks.len()
+    }
+
+    /// Filter the queues once per level after a batch of cancellations.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(K) -> bool) {
+        for levels in [&mut self.bids, &mut self.asks] {
+            levels.retain(|_, level| {
+                level.retain(|&key| keep(key));
+                !level.is_empty()
+            });
+        }
+    }
+
     /// Stop tracking `key`, inserted with the same side and price.
     pub(crate) fn remove(&mut self, side: Side, px: Px, key: K) {
         let levels = self.side(side);
