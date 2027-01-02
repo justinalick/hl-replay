@@ -2146,6 +2146,14 @@ struct MakerFill {
     off_book: bool,
 }
 
+/// One paying taker can sweep several makers in the same block.
+#[derive(Default)]
+struct Payment {
+    gas: f64,
+    notional: f64,
+    last_seq: Option<u64>,
+}
+
 struct State<'r> {
     /// Borrowed for a batch read; owned by a [`LiveDecoder`], which adds
     /// statuses block by block and forgets an order's once it is removed.
@@ -2157,8 +2165,8 @@ struct State<'r> {
     paid_block: bool,
     paid_taker_blocks: Vec<u64>,
     paid_takers: Vec<PaidTaker>,
-    /// The current block's paying taker orders: (oid, fee, notional).
-    paying: Vec<(u64, f64, f64)>,
+    /// Fees and last matched event by taker oid in this block.
+    paying: FxHashMap<u64, Payment>,
     first: Option<u64>,
     last: Option<u64>,
     events: Vec<Event>,
@@ -2185,7 +2193,7 @@ impl<'r> State<'r> {
             paid_block: false,
             paid_taker_blocks: Vec::new(),
             paid_takers: Vec::new(),
-            paying: Vec::new(),
+            paying: FxHashMap::default(),
             first: None,
             last: None,
             events: Vec::new(),
@@ -2224,13 +2232,9 @@ impl<'r> State<'r> {
                     // order's rate is then unknown.
                     let num = |x: &str| x.parse::<f64>().unwrap_or(f64::NAN);
                     let notional = num(f.px.unwrap_or_default()) * num(f.sz);
-                    match self.paying.iter_mut().find(|p| p.0 == f.oid) {
-                        Some(p) => {
-                            p.1 += gas;
-                            p.2 += notional;
-                        }
-                        None => self.paying.push((f.oid, gas, notional)),
-                    }
+                    let payment = self.paying.entry(f.oid).or_default();
+                    payment.gas += gas;
+                    payment.notional += notional;
                 }
                 self.takers.insert(f.oid);
                 let c = if f.twap_id.is_some() {
@@ -2306,7 +2310,6 @@ impl<'r> State<'r> {
         // The taker order behind the previous event, and the last event of
         // each paying one.
         let mut taker: Option<u64> = None;
-        let mut last_seq: FxHashMap<u64, u64> = FxHashMap::default();
         for e in evs {
             if !self.noted.is_empty() {
                 self.noted.remove(&e.oid);
@@ -2340,8 +2343,8 @@ impl<'r> State<'r> {
                     class
                 }
             };
-            if let Some(t) = taker.filter(|t| self.paying.iter().any(|p| p.0 == *t)) {
-                last_seq.insert(t, self.seq_base + self.events.len() as u64);
+            if let Some(payment) = taker.and_then(|t| self.paying.get_mut(&t)) {
+                payment.last_seq = Some(self.seq_base + self.events.len() as u64);
             }
             let removed = match kind {
                 EventKind::Remove {
@@ -2380,14 +2383,14 @@ impl<'r> State<'r> {
             }
         }
         let from = self.paid_takers.len();
-        for (oid, gas, notional) in self.paying.drain(..) {
-            if let Some(&last_seq) = last_seq.get(&oid) {
+        for (oid, payment) in self.paying.drain() {
+            if let Some(last_seq) = payment.last_seq {
                 self.paid_takers.push(PaidTaker {
                     ts_ns: ts,
                     oid,
                     last_seq,
-                    gas,
-                    notional,
+                    gas: payment.gas,
+                    notional: payment.notional,
                 });
             }
         }
