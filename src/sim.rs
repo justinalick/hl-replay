@@ -1007,8 +1007,9 @@ struct State {
     pending: Vec<(u64, Action)>,
     /// Pending actions whose delay was drawn with no block time to go by:
     /// nothing replayed yet, in a window without events. Their places in
-    /// `pending` and their kinds, for [`Simulator::resume`] to draw again.
-    blind: Vec<(usize, delays::Action)>,
+    /// `pending`, kinds, and delay settings at submission. A new delay
+    /// policy before the first timestamp must not change earlier actions.
+    blind: Vec<(usize, delays::Action, Arc<Delays>, u64)>,
     fills: Vec<SimFill>,
     block: u64,
     /// Impact mode: size of each historical order taken by hypothetical
@@ -1333,12 +1334,11 @@ impl<'a> Simulator<'a> {
     /// Draw again the delays of actions sent when no block time was known
     /// ([`Self::due`]), now that this window says when the first block is.
     fn draw_blind(&mut self) {
-        let (Some((d, seed)), Some(first)) = (self.st.delays.clone(), self.replay.events().first())
-        else {
+        let Some(first) = self.replay.events().first() else {
             return;
         };
         let done = self.replay.blocks_done();
-        for (i, action) in std::mem::take(&mut self.st.blind) {
+        for (i, action, d, seed) in std::mem::take(&mut self.st.blind) {
             let k = d.draw(seed, first.ts_ns, action);
             self.st.pending[i].0 = done.saturating_add(k.get() - 1);
         }
@@ -1635,8 +1635,12 @@ impl<'a> Simulator<'a> {
 
     /// Queue `action`, of kind `kind`, for block `due` ([`Self::due`]).
     fn queue(&mut self, due: u64, action: Action, kind: delays::Action) {
-        if self.st.delays.is_some() && self.st.times.is_empty() && self.replay.events().is_empty() {
-            self.st.blind.push((self.st.pending.len(), kind));
+        if self.st.times.is_empty() && self.replay.events().is_empty() {
+            if let Some((d, seed)) = &self.st.delays {
+                self.st
+                    .blind
+                    .push((self.st.pending.len(), kind, Arc::clone(d), *seed));
+            }
         }
         self.st.pending.push((due, action));
     }
