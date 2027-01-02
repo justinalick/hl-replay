@@ -3426,7 +3426,7 @@ impl Live {
             let r = node::read_checkpoint_markets(
                 &path,
                 markets.iter().map(|(coin, scale)| (coin.as_str(), *scale)),
-                h,
+                Some(h),
             )
             .map_err(|e| e.to_string());
             let _ = tx.send((h, path, was, r));
@@ -4192,11 +4192,12 @@ mod tests {
                 std::fs::rename(&next, &file).unwrap();
             }
         });
-        assert!(node::read_checkpoint_markets(&file, changing, 123_456).is_err());
+        assert!(node::read_checkpoint_markets(&file, changing, Some(123_456)).is_err());
         std::fs::write(&file, r#"[123456,[["BTC",[[],[]]],["SOL",[[],[]]]]]"#).unwrap();
-        let both = node::read_checkpoint_markets(&file, markets.into_iter(), 123_456).unwrap();
+        let both =
+            node::read_checkpoint_markets(&file, markets.into_iter(), Some(123_456)).unwrap();
         assert_eq!(both.len(), 2);
-        assert!(node::read_checkpoint_markets(&file, markets.into_iter(), 123_457).is_err());
+        assert!(node::read_checkpoint_markets(&file, markets.into_iter(), Some(123_457)).is_err());
     }
 
     #[test]

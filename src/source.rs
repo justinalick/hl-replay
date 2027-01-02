@@ -204,7 +204,7 @@ impl NodeFiles {
                 .as_ref()
                 .map(|h| h[i])
                 .or_else(|| height_in_name(p));
-            let loaded = node::read_checkpoints(node::open(p)?, markets, h)?;
+            let loaded = node::read_checkpoint_markets(p, markets.iter().copied(), h)?;
             for (slot, checkpoint) in cks.iter_mut().zip(loaded) {
                 slot.push(checkpoint);
             }

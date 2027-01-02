@@ -815,11 +815,11 @@ pub fn read_checkpoint(
 pub(crate) fn read_checkpoint_markets<'a>(
     path: &Path,
     markets: impl Iterator<Item = (&'a str, Scale)>,
-    height: u64,
+    height: Option<u64>,
 ) -> Result<Vec<Checkpoint>, NodeError> {
     let mut text = String::new();
     open(path)?.read_to_string(&mut text)?;
-    let view = CheckpointView::parse(&text, Some(height))?;
+    let view = CheckpointView::parse(&text, height)?;
     markets
         .map(|(coin, scale)| view.market(coin, scale))
         .collect()
