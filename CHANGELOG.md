@@ -242,6 +242,9 @@
 
 ### Fixed
 
+- Node downloads retain checkpoint heights for replay, validate the full manifest before caching it and reject fractional and boolean block bounds. The dataset builder requires diffs and fills, checks for conflicting restart copies even in later hours and reports decoder failures. It now reads the full recording for those checks.
+- July short downloads check the same confirmation row whichever way XZ chunks arrive. The index builder handles split timestamps and retries short declared ranges and HTTP date delays. Oxford downloads finish checking fully read XZ archives with a known length. The mirror reuses repeated day selections and handles a peer removing a shared download.
+
 - A second run after a replay error reports the original failure. Priority reports and empty clips cannot use a partially applied block. Missing toxicity horizons return no estimate. The live ledger checks for a revised account report even if a credit arrives during reconciliation. Terminal commands preserve JSON rule thresholds and cooldowns. July progress rows use LF while readers retain existing complete CRLF rows.
 - Delay samples and order logs keep each observation even when a source reuses one dictionary. Delay reports accept one-pass order iterators. Malformed market tiers raise ValueError consistently.
 - Forecast fitting keeps near-constant features below the scaling threshold. Backtests distinguish flat trading from no fills and name the bucket duration used for inference. Metric tables preserve order identifiers and timestamps across the full unsigned range.
@@ -315,6 +318,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- July diff routing shares a coin lookup across markets and skipped windows release the previous tape sooner. A single market can be slower with the extra timestamp check. Oxford batches small gzip writes at nonzero compression levels, using up to 64 KiB of batch storage per writer.
 
 - Python node cost series reuse the valuation through quiet heights. Depth survival samples read each queue directly into the output columns.
 
