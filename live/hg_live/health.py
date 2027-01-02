@@ -1,6 +1,7 @@
 """All timing in ns. A failed check requires explicit reseeding."""
 
 from dataclasses import dataclass
+from threading import Lock
 
 from .strategy import Frame, integer
 
@@ -22,10 +23,11 @@ class Reference:
 
 
 class Health:
-    # Writer epochs are local to a journal.
-    _last_writer = None
-
     def __init__(self, instrument, age, silence, max_blocks, tolerance, sync_age, stop):
+        # Different journal connections can hand off this same reader.
+        # Serialize ownership and publication with stale-writer cleanup.
+        self._handoff = Lock()
+        self._last_writer = None
         self.instrument = instrument
         self.age = integer(age, 1)
         self.silence = integer(silence, 1)
@@ -61,7 +63,8 @@ class Health:
             or frame.verified < prev.verified
         ):
             self.fail("gap")
-        self.epoch, self.frame = frame.epoch, frame
+        with self._handoff:
+            self.epoch, self.frame = frame.epoch, frame
         return self.check(clock, ref)
 
     def check(self, clock, ref):
