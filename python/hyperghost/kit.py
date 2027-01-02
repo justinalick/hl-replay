@@ -170,16 +170,19 @@ class PassiveThenCross(hyperghost.Strategy):
         self.side, self.size, self.limit = side, float(size), float(limit)
         self.patience = _strategy_blocks(patience, "patience")
         self.left = float(size)
+        self._remaining = Fraction(str(self.left))
         self.calls = 0
         self.cancelled = False
         self.crossed = False
 
     def on_block(self, ctx):
         for _oid, _px, sz, _liq in ctx.fills:
-            self.left -= sz
+            self._remaining -= Fraction(str(sz))
+        if ctx.fills:
+            self.left = float(self._remaining)
         self.calls += 1
         book_side = "bid" if self.side == "buy" else "ask"
-        if self.left <= 1e-12 or self.crossed:
+        if self._remaining <= 0 or self.crossed:
             return
         if self.calls == 1:
             touch = ctx.best_bid if self.side == "buy" else ctx.best_ask
@@ -198,7 +201,7 @@ class PassiveThenCross(hyperghost.Strategy):
             for oid in list(ctx.resting):
                 ctx.cancel(oid)
         elif not ctx.open:  # the cancel has landed: nothing of ours rests or is on its way
-            ctx.submit(book_side, self.limit, round(self.left, 10), "ioc")
+            ctx.submit(book_side, self.limit, self.left, "ioc")
             self.crossed = True
 
 
