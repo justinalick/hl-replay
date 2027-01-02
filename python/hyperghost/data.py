@@ -1303,6 +1303,13 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                     st["cutoff"] = ts + int(seconds * 1e9)
                 if ts >= st["cutoff"]:
                     write_run(start, i)
+                    # The last XZ output can arrive before its trailer is
+                    # checked. Finish the decoder only when Content-Length
+                    # proves that we already read the entire archive.
+                    if (isinstance(body, _Body) and body.got == body.expected
+                            and not getattr(body.resp, "chunked", False)):
+                        for _ in tar.chunks:
+                            pass
                     return st
                 if status == 1:
                     st["opens"][oid] = ts
