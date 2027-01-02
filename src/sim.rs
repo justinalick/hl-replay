@@ -1027,8 +1027,8 @@ struct State {
     first_in_block: bool,
     /// [`Simulator::with_alo_priority`]: own rate, historical rates.
     prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
-    /// The rate each order was submitted with after
-    /// [`Simulator::set_alo_rate`]; `None` pays the rate in `prio`.
+    /// Rate at submission, including the configured default. If none
+    /// was configured, use the rate in `prio` at placement.
     own_rates: Vec<Option<u64>>,
     /// The rate the next submissions pay ([`Simulator::set_alo_rate`]).
     next_rate: Option<u64>,
@@ -1475,6 +1475,8 @@ impl<'a> Simulator<'a> {
     /// [`crate::priority::AloRates::rate_map`]): `rates` maps oid to rate
     /// in units of 10^-8 of resting notional, and every hypothetical
     /// post-only order pays `own_rate` in the same units (0 for none).
+    /// Changing the default leaves an already submitted order's
+    /// configured rate intact.
     ///
     /// Hyperliquid sorts the tail of each level made of orders placed in
     /// the last [`ALO_PRIORITY_WINDOW_NS`] by rate, highest first. So a
@@ -1758,7 +1760,11 @@ impl<'a> Simulator<'a> {
         self.st.rested_at.push(0);
         self.st.slots.push(0);
         self.st.hidden.push(hidden);
-        self.st.own_rates.push(self.st.next_rate);
+        let rate = self
+            .st
+            .next_rate
+            .or_else(|| self.st.prio.as_ref().map(|p| p.0));
+        self.st.own_rates.push(rate);
         self.st.taker_rates.push(taker_rate);
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
