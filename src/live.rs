@@ -1271,9 +1271,16 @@ fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
     Ok(lo)
 }
 
-/// The last newline-terminated block in a growing file. Walk backward
-/// past the partial tail and the last record without buffering either.
+/// Like `Tail::split`, ignore the unfinished suffix and whitespace-only
+/// lines. Keep the scan bounded even when the last event array is large.
 fn last_complete_block(p: &Path) -> io::Result<Option<u64>> {
+    // Read only the selected record. The 256-byte bisection hint can miss a late
+    // key or pick a nested block_number, either of which can drop a seed.
+    #[derive(Deserialize)]
+    struct Height {
+        block_number: u64,
+    }
+
     let mut f = match File::open(p) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1281,23 +1288,55 @@ fn last_complete_block(p: &Path) -> io::Result<Option<u64>> {
     };
     let mut end = f.metadata()?.len();
     let mut buf = vec![0; 1 << 16];
-    let mut complete = false;
-    while end > 0 {
+    let mut record_end = None;
+    let mut nonblank = false;
+    let start = 'scan: loop {
+        if end == 0 {
+            break 0;
+        }
         let n = usize::try_from(end).unwrap_or(usize::MAX).min(buf.len());
         end -= n as u64;
         f.seek(io::SeekFrom::Start(end))?;
         f.read_exact(&mut buf[..n])?;
+        let mut right = n;
         for i in memchr::memrchr_iter(b'\n', &buf[..n]) {
-            if complete {
-                return block_at(&mut f, end + i as u64 + 1);
+            if record_end.is_some()
+                && (nonblank || !buf[i + 1..right].iter().all(u8::is_ascii_whitespace))
+            {
+                break 'scan end + i as u64 + 1;
             }
-            complete = true;
+            record_end = Some(end + i as u64);
+            right = i;
+        }
+        nonblank |= record_end.is_some() && !buf[..right].iter().all(u8::is_ascii_whitespace);
+    };
+    let Some(stop) = record_end else {
+        return Ok(None);
+    };
+    f.seek(io::SeekFrom::Start(start))?;
+    // The usual node header precedes a potentially huge events array.
+    // Parse a complete JSON object up to that field on the fast path.
+    // A different layout falls back to the bounded record reader.
+    let len = stop - start;
+    let n = len.min(256) as usize;
+    f.read_exact(&mut buf[..n])?;
+    if len <= 256 {
+        return Ok(serde_json::from_slice::<Height>(&buf[..n])
+            .ok()
+            .map(|h| h.block_number));
+    }
+    if let Some(i) = memchr::memmem::find(&buf[..n], br#","events":"#) {
+        buf[i] = b'}';
+        if let Ok(h) = serde_json::from_slice::<Height>(&buf[..=i]) {
+            return Ok(Some(h.block_number));
         }
     }
-    if complete {
-        block_at(&mut f, 0)
-    } else {
-        Ok(None)
+    f.seek(io::SeekFrom::Start(start))?;
+    let record = std::io::BufReader::new(f.take(len));
+    match serde_json::from_reader::<_, Height>(record) {
+        Ok(h) => Ok(Some(h.block_number)),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(None),
     }
 }
 
@@ -4627,6 +4666,46 @@ mod seek_tests {
     }
 
     #[test]
+    fn startup_tip_matches_complete_live_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("9");
+        let mut state = 20_270_102_u32;
+        // Cross the reverse read boundary in the payload, blank suffix and
+        // unfinished line. The normal header should not require a full decode.
+        let large = "x".repeat(70_000);
+        let line = format!(r#"{{"block_number":42,"events":["{large}"],"block_time":"t"}}"#);
+        let spaces = " ".repeat(70_000);
+        std::fs::write(&file, format!("{line}\n{spaces}\n{large}")).unwrap();
+        assert_eq!(last_complete_block(&file).unwrap(), Some(42));
+        for i in 0..128 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let h = 123_457 + i;
+            let prefix = match i % 4 {
+                0 => String::new(),
+                1 => " ".repeat(257),
+                2 => " ".repeat(65_536),
+                _ => " ".repeat((state % 1024) as usize),
+            };
+            let record = format!(
+                r#"{prefix}{{"events":[{{"block_number":999999}}],"block_time":"t","block_number" : {h}}}"#
+            );
+            let blanks = " \t\r\n".repeat((state % 5) as usize);
+            let partial = if i % 2 == 0 {
+                r#"{"block_number":900000,"#
+            } else {
+                ""
+            };
+            std::fs::write(&file, format!("\n{record}\n{blanks}{partial}")).unwrap();
+            assert_eq!(
+                last_complete_block(&file).unwrap(),
+                Some(head(record.as_bytes()).unwrap().0)
+            );
+        }
+        std::fs::write(&file, " \r\n\t\n{\"block_number\":111,").unwrap();
+        assert_eq!(last_complete_block(&file).unwrap(), None);
+    }
+
+    #[test]
     fn a_future_checkpoint_waits_without_hiding_a_reachable_seed() {
         use std::fmt::Write as _;
         let tmp = tempfile::tempdir().unwrap();
@@ -4647,7 +4726,8 @@ mod seek_tests {
                 )
                 .unwrap();
             }
-            text.push_str("{\"block_number\":123500");
+            // Tail::split ignores blank records and holds a partial write.
+            text.push_str(" \t\r\n\n{\"block_number\":123500,");
             std::fs::write(dir.join("1"), text).unwrap();
         }
         let dir = root.join("ck");
