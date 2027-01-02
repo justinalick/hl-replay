@@ -120,10 +120,13 @@ impl<'a> MultiReplay<'a> {
             markets.push(m);
             replays.push(r);
         }
+        // Reassembling the same markets must not switch back to height
+        // order after the last heightless block has been consumed.
+        let by_time = replays.iter().any(Replay::saw_heightless);
         let mut multi = Self {
             markets,
             heap: BinaryHeap::with_capacity(replays.len()),
-            by_time: false,
+            by_time,
             replays,
             by_coin,
             failure: None,

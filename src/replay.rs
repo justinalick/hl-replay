@@ -299,6 +299,7 @@ pub struct ReplayCarry {
     book: Book,
     next_index: u64,
     prev: Option<(u64, Option<u64>)>,
+    saw_heightless: bool,
     cfg: ReplayConfig,
     gaps: Vec<Gap>,
 }
@@ -325,6 +326,7 @@ pub struct Replay<'a> {
     pos: usize,
     next_index: u64,
     prev: Option<(u64, Option<u64>)>,
+    saw_heightless: bool,
     cfg: ReplayConfig,
     gaps: Vec<Gap>,
     failure: Option<Box<ReplayError>>,
@@ -339,6 +341,7 @@ impl<'a> Replay<'a> {
             pos: 0,
             next_index: 0,
             prev: None,
+            saw_heightless: false,
             cfg,
             gaps: Vec::new(),
             failure: None,
@@ -377,6 +380,7 @@ impl<'a> Replay<'a> {
             book: self.book,
             next_index: self.next_index,
             prev: self.prev,
+            saw_heightless: self.saw_heightless,
             cfg: self.cfg,
             gaps: self.gaps,
         })
@@ -395,10 +399,15 @@ impl<'a> Replay<'a> {
             pos: 0,
             next_index: carry.next_index,
             prev: carry.prev,
+            saw_heightless: carry.saw_heightless,
             cfg: carry.cfg,
             gaps: carry.gaps,
             failure: None,
         }
+    }
+
+    pub(crate) fn saw_heightless(&self) -> bool {
+        self.saw_heightless
     }
 
     /// The time of the last completed block, even just after resuming.
@@ -505,6 +514,7 @@ impl<'a> Replay<'a> {
             batches: nth,
         };
         obs.on_block_end(&self.book, &block);
+        self.saw_heightless |= block.height.is_none();
         self.prev = Some((block.ts_ns, block.height));
         self.pos = at;
         self.next_index += 1;
