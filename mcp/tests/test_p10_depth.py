@@ -3,10 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
+
 from hyperghost_mcp.core import Store
 
 
-def test_coalesce_parallel_requests(monkeypatch):
+@pytest.mark.parametrize("second", [4, 10])
+def test_coalesce_parallel_requests(monkeypatch, second):
     store = Store()
     name = store.load("fixture")["window"]
     window = store.get(name)
@@ -27,8 +30,9 @@ def test_coalesce_parallel_requests(monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         a = pool.submit(store.book, name, depth=10)
         assert started.wait(timeout=5)
-        b = pool.submit(store.book, name, depth=10)
-        assert a.result() == b.result() == store.book(name, depth=10)
+        b = pool.submit(store.book, name, depth=second)
+        assert a.result() == store.book(name, depth=10)
+        assert b.result() == store.book(name, depth=second)
     assert calls == [10]
     assert store.book(name, depth=4)["blocks"][0]["bids"] == a.result()["blocks"][0]["bids"][:4]
     assert calls == [10]
