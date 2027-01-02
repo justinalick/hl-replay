@@ -1,8 +1,10 @@
 """Loopback-only tape viewer. No remote resources or writes."""
 
 import json
+import os
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -19,14 +21,44 @@ ASSETS = {
 }
 
 
+def same_tape(method):
+    """Don't mix a viewer's cursor and alerts with a new tape at the same path."""
+    @wraps(method)
+    def checked(self, *args, **kwargs):
+        def verify():
+            try:
+                identity = self.identity
+                if identity is not None and os.path.samestat(identity, Path(self.path).stat()):
+                    return
+            except OSError:
+                pass
+            # A rejected read may already have advanced the shared scanner.
+            # Never resume that viewer, even if the old path is restored.
+            self.identity = None
+            raise ValueError("tape changed, restart the viewer")
+
+        # A second live request must not see scanner updates until the
+        # first request has either verified its read or retired the tape.
+        # Replay requests have no shared live scanner.
+        with getattr(self, "lock", nullcontext()):
+            verify()
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                verify()
+
+    return checked
+
+
 class Tape:
     def __init__(self, path, rules=DEFAULT, clock="auto", suppress_catchup=False):
         self.path = path
+        self.identity = Path(path).stat()
         self.clock = clock
         self.engine = Scanner(rules, clock, suppress_catchup)
         self.alerts = []
         self.cursor = 0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         with closing(open_db(path)) as db:
             self.coins = [
                 r[0]
@@ -35,6 +67,7 @@ class Tape:
         if not self.coins:
             raise ValueError("start recording first")
 
+    @same_tape
     def data(self, coin, after):
         if coin not in self.coins:
             raise ValueError("unknown coin")
@@ -56,6 +89,7 @@ class Tape:
                     after = row[0] - 1
             return {"events": read(db, after, coin=coin, limit=4000), "alerts": alerts}
 
+    @same_tape
     def api(self, path, q):
         if path == "/analysis":
             from .observatory import panel
