@@ -7,7 +7,7 @@ can call it directly and the server stays a thin layer of descriptions.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -49,15 +49,21 @@ class Window:
     replay: hyperghost.OxfordReplay
     report: dict[str, int]
     _top: tuple[int, pl.DataFrame] | None = None
+    _top_lock: Any = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     def top(self, depth: int) -> pl.DataFrame:
         # A deeper frame includes every shallower level. Retain one frame
         # per window and project its columns without copying the buffers.
         cached = self._top
         if cached is None or depth > cached[0]:
-            frame = self.replay.top_of_book(depth=depth)
-            self._top = depth, frame
-            return frame
+            # Sync tools can run concurrently. Recheck under a per-window
+            # lock so a shallow replay cannot evict a deeper one in flight.
+            with self._top_lock:
+                cached = self._top
+                if cached is None or depth > cached[0]:
+                    frame = self.replay.top_of_book(depth=depth)
+                    self._top = depth, frame
+                    return frame
         levels, frame = cached
         if depth == levels:
             return frame
