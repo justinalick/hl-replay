@@ -208,6 +208,10 @@ class Store:
             raise Refused(f"start_block must be 0 to {w.blocks - 1}")
         n = max(1, min(n_blocks, MAX_BOOK_ROWS))
         rows = w.top(depth).slice(start_block, n)
+        fields = {
+            side: [(f"{side}_px_{i}", f"{side}_sz_{i}") for i in range(depth)]
+            for side in ("bid", "ask")
+        }
         out = []
         for r in rows.iter_rows(named=True):
             row: dict[str, Any] = {
@@ -216,12 +220,8 @@ class Store:
                 "events": {k[2:]: r[k] for k in ("n_lead", "n_maker", "n_cancel", "n_taker")},
                 "resting_orders": r["resting"],
             }
-            for side in ("bid", "ask"):
-                row[side + "s"] = [
-                    [r[f"{side}_px_{i}"], r[f"{side}_sz_{i}"]]
-                    for i in range(depth)
-                    if r.get(f"{side}_px_{i}") is not None
-                ]
+            for side, levels in fields.items():
+                row[side + "s"] = [[r[px], r[sz]] for px, sz in levels if r.get(px) is not None]
             out.append(row)
         return {"window": w.id, "blocks": out, "truncated": start_block + n < w.blocks and n_blocks > n}
 
