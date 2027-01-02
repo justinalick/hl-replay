@@ -329,9 +329,37 @@ def walk_forward(paths, train, test):
         raise ValueError("invalid window")
     count = len(next(iter(data.values())))
     folds = []
+    # Training uses only endpoint net and completeness. Track the most
+    # recent gap in each path instead of rescanning overlapping windows.
+    # Retain full drawdown arithmetic for explicit decimal precision traps.
+    from decimal import Clamped, Inexact, Rounded, Subnormal, getcontext
+
+    ctx = getcontext()
+    rolling = train >= 32 and not any(
+        ctx.traps[signal] for signal in (Inexact, Rounded, Subnormal, Clamped)
+    )
+    # Opposite signs near Emax can overflow a peak-to-trough subtraction
+    # even if the endpoint net fits. Keep the full scan for those paths.
+    if rolling:
+        rolling = all(
+            p.equity is None or (isinstance(p.equity, Decimal) and p.equity.adjusted() < ctx.Emax)
+            for rows in data.values() for p in rows
+        )
+    last_gap = dict.fromkeys(data, -1)
+    cursor = 0
     for i in range(train, count - test, test):
-        training = {k: summary(rows[i - train : i + 1]) for k, rows in data.items()}
-        eligible = [k for k, r in training.items() if not r["unmarked"]]
+        if rolling:
+            training = {}
+            for k, rows in data.items():
+                for j in range(max(cursor, i - train), i + 1):
+                    if rows[j].equity is None:
+                        last_gap[k] = j
+                training[k] = summary((rows[i - train], rows[i]))
+            cursor = i + 1
+            eligible = [k for k in data if last_gap[k] < i - train]
+        else:
+            training = {k: summary(rows[i - train : i + 1]) for k, rows in data.items()}
+            eligible = [k for k, r in training.items() if not r["unmarked"]]
         choice = max(eligible, key=lambda k: training[k]["net"]) if eligible else None
         # None can itself name a policy, such as the unhedged baseline.
         sample = data[choice][i : i + test + 1] if eligible else None
