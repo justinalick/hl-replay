@@ -146,7 +146,8 @@ pub struct LiveConfig {
     pub info_server: Option<String>,
     /// How often to ask the info server for a checkpoint. It is asked
     /// sooner when the book is half of [`Self::max_unverified`] past the
-    /// last one, as when a node catches up.
+    /// last one, as when a node catches up. After a failure, retry backoff
+    /// takes precedence even over a shorter configured interval.
     pub snapshot_every: Duration,
     /// Delete the info-server snapshots this view took itself once a
     /// later checkpoint has matched (each is hundreds of MB on mainnet:
@@ -3659,7 +3660,10 @@ impl Live {
             }
             _ => false,
         };
-        let ask = due || retry || (soon && (far || (waiting && self.snapshot_now)));
+        // A short periodic interval or a new gap must not bypass the
+        // failure backoff. Successful requests still use the configured rate.
+        let early = soon && (far || (waiting && self.snapshot_now));
+        let ask = retry || (!self.snapshot_failed && (due || early));
         if !ask {
             return;
         }
@@ -4444,6 +4448,50 @@ mod tests {
         }
         v.sort_unstable();
         assert_eq!(v, (15..25).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn failed_info_requests_respect_backoff_even_when_periodic_work_is_due() {
+        let tmp = tempfile::tempdir().unwrap();
+        for stream in ["fills", "raw_book_diffs"] {
+            let dir = tmp.path().join(format!("node_{stream}_by_block/hourly"));
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut cfg = LiveConfig::new(
+            tmp.path(),
+            tmp.path().join("ck"),
+            &[("SOL", Scale::perp(2))],
+        );
+        cfg.watch = false;
+        cfg.snapshot_every = Duration::from_secs(1);
+        cfg.info_server = Some("invalid".into());
+        let mut live = Live::open(cfg).unwrap();
+        assert_eq!(live.snapshot_fails, 1);
+        let mut notes = Vec::new();
+        // Advance the request clock without sleeping. Periodic work is due,
+        // but the first retry must wait ten seconds.
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(3));
+        live.ask_info_server(&mut notes);
+        assert!(live.snapshot_job.is_none());
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(12));
+        live.ask_info_server(&mut notes);
+        assert!(live.snapshot_job.is_some());
+        let start = Instant::now();
+        while live.snapshot_job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            live.ask_info_server(&mut notes);
+            std::thread::yield_now();
+        }
+        assert_eq!(live.snapshot_fails, 2);
+        live.head = Some(123_456);
+        live.snapshot_now = true;
+        live.last_snapshot = Instant::now().checked_sub(Duration::from_secs(12));
+        live.ask_info_server(&mut notes);
+        assert!(live.snapshot_job.is_none());
+        // After recovery the configured short interval applies again.
+        live.snapshot_failed = false;
+        live.ask_info_server(&mut notes);
+        assert!(live.snapshot_job.is_some());
     }
 
     /// The answer is a short acknowledgement (the snapshot goes to a file),
