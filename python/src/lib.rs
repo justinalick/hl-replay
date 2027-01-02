@@ -1173,8 +1173,23 @@ fn status_name(s: Status) -> &'static str {
 /// `1 / div`. Raises unless it is on that grid.
 pub(crate) fn units(v: f64, div: f64, what: &str) -> PyResult<u64> {
     let x = v * div;
-    let r = x.round();
-    if !x.is_finite() || r <= 0.0 || (x - r).abs() > 1e-6 || r >= 9.0e15 {
+    let mut r = x.round();
+    if (x - r).abs() > 1e-6 {
+        // Multiplication can move an exact decimal input off its grid.
+        // Accept only a unique integer that converts back to this float.
+        // At large magnitudes a half-unit product can round either way.
+        let lo = x.floor();
+        let hi = x.ceil();
+        r = match (
+            (lo / div).to_bits() == v.to_bits(),
+            (hi / div).to_bits() == v.to_bits(),
+        ) {
+            (true, false) => lo,
+            (false, true) => hi,
+            _ => 0.0,
+        };
+    }
+    if !x.is_finite() || r <= 0.0 || r >= 9.0e15 {
         return Err(PyValueError::new_err(format!(
             "{what} {v} is not a positive multiple of {}",
             1.0 / div
