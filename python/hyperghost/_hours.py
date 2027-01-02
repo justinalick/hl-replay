@@ -155,11 +155,13 @@ def stretches(spec) -> Stretches:
     return Stretches(*_spec(spec))
 
 
-def bounds(spec):
+def bounds(spec, *, hours=None):
     """(coin, first block, last block) of a window. Two hours can each hold a
     part of the block they meet in, so the first block does not count as
     shared with a window that ends in it."""
-    have = [x["manifest"] for x in _july2026.local_hours(*_spec(spec)) if x["paths"]]
+    if hours is None:
+        hours = _july2026.local_hours(*_spec(spec))
+    have = [x["manifest"] for x in hours if x["paths"]]
     if not have:
         raise ValueError(f"window {spec.get('label')!r}: the dataset has none of its hours")
     # A restart can put a later stretch at lower block heights. Holdout
@@ -169,11 +171,26 @@ def bounds(spec):
     return _july2026.check_coin(spec["july_2026"]), first, last
 
 
-def files_sha256(spec) -> str:
+def files_sha256(spec, *, hours=None) -> str:
     """One SHA-256 over those of the files a window can read."""
+    if hours is None:
+        hours = _july2026.local_hours(*_spec(spec))
     pairs = sorted((x["manifest"][k]["file"], x["manifest"][k]["sha256"])
-                   for x in _july2026.local_hours(*_spec(spec)) if x["paths"] for k in _july2026._KINDS)
+                   for x in hours if x["paths"] for k in _july2026._KINDS)
     return hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
+
+
+def revision(spec, hours):
+    # Individual seams decide which hours can run together. The outer
+    # bounds alone miss an interior rewind or a newly available hour.
+    seams = tuple((x["manifest"]["first_block"], x["manifest"]["last_block"])
+                  if x["paths"] else None for x in hours)
+    return files_sha256(spec, hours=hours), seams
+
+
+def prepare(spec):
+    hours = _july2026.local_hours(*_spec(spec))
+    return bounds(spec, hours=hours), revision(spec, hours)
 
 
 def caveats(rows) -> list[str]:
@@ -215,6 +232,9 @@ def run(jobs, one_stretch):
     ``_buckets`` key by key, and ``stretches`` keeps each one's own."""
     spec = jobs[0]["window"]
     source = stretches(spec)
+    current = revision(spec, source._hours)
+    if any(j.get("july_revision") != current for j in jobs):
+        raise ValueError("July recording changed after preflight, retry with stable inputs")
     parts, about = [], []
     for s in source:
         parts.append(one_stretch(s, jobs))
