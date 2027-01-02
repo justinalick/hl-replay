@@ -86,40 +86,50 @@ class Margin:
         self.cash[self.pools[m]] += delta
 
     def health(self, d, pool, extra=None):
+        return self._healths(d, (pool,), extra)[pool]
+
+    def _healths(self, d, pools, extra=None):
+        markets = {pool: [] for pool in pools}
+        orders = {}
+        for m, a in self.pools.items():
+            if a in markets:
+                markets[a].append(m)
+                orders[m] = []
+
+        # A later mark can post funding or withdraw orders for any
+        # market. Read active marks in pool order, then value the orders
+        # still working. A withdrawal can also make a later mark unnecessary.
+        marks = {}
+        if (
+            type(self.marks) is not dict
+            or getattr(self.price, "__func__", None) is not _DEFAULT_PRICE
+        ):
+            for names in markets.values():
+                for m in names:
+                    if d.positions[m] or (extra and extra.market == m) or any(
+                        k.market == m for k in d.open
+                    ):
+                        marks[m] = self.price(m, d.ts_ns)
+
+        for k, r in d.open.items():
+            if k.market in orders:
+                orders[k.market].append((r, r.lots - d.states[k].filled))
+        if extra and extra.market in orders:
+            orders[extra.market].append((extra, extra.lots))
+        return {
+            pool: self._health(d, pool, names, orders, marks)
+            for pool, names in markets.items()
+        }
+
+    def _health(self, d, pool, names, working, marks):
         marked = 0
         initial = maintenance = Fraction()
-        # A price callback can withdraw orders from a later market.
-        # Group only for plain dictionary lookups, and only within this call.
-        grouped = None
-        if (
-            len(self.pools) > 1
-            and type(self.marks) is dict
-            and getattr(self.price, "__func__", None) is _DEFAULT_PRICE
-        ):
-            grouped = {m: [] for m, a in self.pools.items() if a == pool}
-            if len(grouped) < 2:
-                grouped = None
-            else:
-                for k, r in d.open.items():
-                    if k.market in grouped:
-                        grouped[k.market].append((r, r.lots - d.states[k].filled))
-        for m, a in self.pools.items():
-            if a != pool:
-                continue
+        for m in names:
             q = d.positions[m]
-            if grouped is None:
-                orders = [
-                    (r, r.lots - d.states[k].filled)
-                    for k, r in d.open.items()
-                    if k.market == m
-                ]
-            else:
-                orders = grouped[m]
-            if extra and extra.market == m:
-                orders.append((extra, extra.lots))
+            orders = working[m]
             if not q and not orders:
                 continue
-            px = self.price(m, d.ts_ns)
+            px = marks[m] if m in marks else self.price(m, d.ts_ns)
             marked += q * px
             # Both sides can execute. Charge every adverse leg, even on
             # round trips. Favorable limits give no offset.
@@ -165,6 +175,11 @@ class Margin:
         for f in d.new_fills:
             if f.key.market in self.pools:
                 self.post(f.key.market, -f.signed * f.price)
+        if getattr(self.health, "__func__", None) is _DEFAULT_HEALTH:
+            self.history.append((d.ts_ns, self._healths(d, self.cash)))
+            return
+
+        # A custom health implementation still owns its own mark reads.
         # A later pool's mark can deliver funding for an earlier pool.
         # Include those payments without invoking any price source twice.
         health = {}
@@ -181,3 +196,4 @@ class Margin:
 
 
 _DEFAULT_PRICE = Margin.price
+_DEFAULT_HEALTH = Margin.health
