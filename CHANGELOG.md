@@ -165,6 +165,10 @@
 
 ### Breaking
 
+- Live probes reject boolean prices and sizes, as simulated submissions do. Live shadow journals validate depth and serializability before placing probes. Parity accepts the live side aliases and treats zero latency as one chain block. An obsolete writer no longer clears a quote validated by its successor.
+- A feed generation retains its tightest upper clock bound for detecting future quotes. Replay observers must provide nondecreasing integer account versions in a run.
+- A first filled status without execution history prevents drop-copy clearance. Shadow limits reject reassignment of a disputed terminal venue ID to another client.
+- Pending simulated orders keep their delay settings across initially empty replay windows and their configured priority rates across rate changes. A simulated hedge exchange no longer advances its clock on an invalid arrival.
 - Live replay now reports a stall only on a poll without block progress. Malformed final records in compressed hours stop serving even without a newline. A bounded raw node read rejects an incomplete final record terminated by a newline.
 - The node checker counts distinct conflicting heights and splits recommended windows where file order prevents replay. Repeated blocks with matching times and events agree even if other array fields differ. Archive status references must agree with the declared streams in every interval.
 - July imports check status record boundaries at hour transitions and look one record beyond the cutoff for immediate rewinds. A restored directory takes precedence over a missing note. A malformed market can be omitted without discarding healthy siblings. Train and test bounds now cover both sides of a block reset and can reject previous splits.
