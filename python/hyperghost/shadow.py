@@ -183,7 +183,13 @@ def parity(replay, path):
 
         def on_block(self, ctx):
             if ctx.block == pos - 1:
-                ctx.submit(order["side"], order["px"], order["sz"], order["tif"])
+                # Live.place accepts exchange and trade-side aliases.
+                side = order["side"]
+                if side in ("buy", "B"):
+                    side = "bid"
+                elif side in ("sell", "A"):
+                    side = "ask"
+                ctx.submit(side, order["px"], order["sz"], order["tif"])
 
     simulation = replay.simulate(Probe(), latency=heights.index(arrival) - pos + 1)
     fills = simulation.fills.to_dicts()
