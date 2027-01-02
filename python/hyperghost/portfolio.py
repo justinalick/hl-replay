@@ -221,7 +221,10 @@ class Portfolio:
         """Venue intervention between blocks, including pending orders."""
         if self.stopped:
             raise RuntimeError("stopped")
-        self._books[market].withdraw_all()
+        book = self._books[market]
+        if self._accounting or self._cut_complete:
+            self._notify("_before_withdrawal", market)
+        book.withdraw_all()
         for key in tuple(self._pending_cancels):
             if key.market == market:
                 del self._pending_cancels[key]

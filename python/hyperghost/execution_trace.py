@@ -100,6 +100,13 @@ class Trace:
             self._transitions(d, retire=False)
         self.record(d, k, "cancel")
 
+    def _before_withdrawal(self, d, market):
+        # Earlier hooks can withdraw before our submit or block callback.
+        self._transitions(d, retire=False)
+        for key in d.open:
+            if key.market == market:
+                self.on_submit(d, key)
+
     def _after_withdrawal(self, d):
         # Keep submission clocks for any enclosing cancel callbacks.
         self._transitions(d, retire=False)
