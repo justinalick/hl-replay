@@ -242,6 +242,10 @@
 
 ### Fixed
 
+- PassiveThenCross keeps the exact decimal remainder of partial fills for its fallback IOC. InventorySkew skips bids skewed to zero or below, keeps the reducing ask and rejects negative or NaN position caps.
+- Rust Pnl::of_fills_on computes the deployer share in the same pass as total fees, including for iterators that share a cursor.
+- Execution traces record post-match withdrawals at the decision timestamp. Depth.events separates private liquidity from a received quote even for direct exchange drivers.
+
 - July replay verifies the window and hashes each compressed member once per iteration. It rechecks file identity after native reads. Keep files stable during replay. Missing-hour notes from another mirror or an older download without a source no longer suppress a retry. Sweep and backtest results keep the hashes from preflight and reject a changed July hour or seam before simulation. Archive block pairs must be positive integer heights in order.
 - MCP reloads track rotating directories by the requested stem and recheck files after building the summary. Different directory aliases can keep separate copies in memory. Queue results include the horizon. Direct Python callers can edit returned notes and reconciliation fields without changing later results.
 - Terminal viewers reject replacement tapes until restarted. The live selector picks up newly recorded markets. Live responses and offline scans each use one SQLite snapshot so retention between reads cannot silently remove events.
@@ -323,6 +327,10 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Baseline quoters periodically discard closed order IDs from side_of after computing quotes. Use the simulation order table for full history.
+- Sparse execution reviews avoid copying the timestamp column. Overlapping hedge training windows reuse completeness checks and still score held-out drawdowns in full.
+- On wide books the hedge router skips worse prices at a venue when its best level covers the request. Sweeping deep into the book can cost an extra best-price scan.
 
 - Detailed odds reports reuse collected rows. Concurrent MCP book requests share depth calculations per window and format level names once per page. Terminal scanners skip symbols excluded by every rule. The live viewer uses indexed market lookups.
 
