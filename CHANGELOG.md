@@ -169,7 +169,7 @@
 - Portfolio order labels must be strings before replacement hooks run. Boolean latency, priority rates and HYPE prices now raise TypeError instead of acting as numeric portfolio settings.
 - Outside replay reads fixed and measured latency once. Feed cutoffs and simulated order arrivals now use the same schedule even with one-shot inputs.
 - Python book snapshots keep unsigned order IDs across empty and populated frames when the recording contains IDs beyond the signed 64-bit range.
-- The live reader rejects boolean virtual-order latency and HYPE conversion prices. Use None to clear the conversion price.
+- The live reader rejects boolean virtual-order latency and HYPE conversion prices. Its block limit, stall timeout and snapshot interval also reject flags. Use None to clear the conversion price.
 
 - Own-order and holdout studies now assign historical taker payments by block height. A later block with the same timestamp can no longer change whether a GTC twin crossed on arrival. Rebuild the Python extension. Rust callers with node data can use the new height-aware entry points. Existing time-only APIs still group tied timestamps.
 - Replacing the historical maker rate table now updates resting simulated orders for future arrivals. Each order keeps its own fee rate. This can change fills after resuming a window.
