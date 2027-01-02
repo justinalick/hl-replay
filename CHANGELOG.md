@@ -165,6 +165,10 @@
 
 ### Breaking
 
+- Rebuild the Python extension. Simulator and live virtual orders accept decimal grid points that binary scaling previously rejected when exactly one adjacent integer converts back to the input. Strategy callbacks reject NumPy boolean prices, sizes and order IDs.
+- Portfolio order labels must be strings before replacement hooks run. Boolean latency, priority rates and HYPE prices now raise TypeError instead of acting as numeric portfolio settings.
+- Outside replay reads fixed and measured latency once. Feed cutoffs and simulated order arrivals now use the same schedule even with one-shot inputs.
+
 - Own-order and holdout studies now assign historical taker payments by block height. A later block with the same timestamp can no longer change whether a GTC twin crossed on arrival. Rebuild the Python extension. Rust callers with node data can use the new height-aware entry points. Existing time-only APIs still group tied timestamps.
 - Replacing the historical maker rate table now updates resting simulated orders for future arrivals. Each order keeps its own fee rate. This can change fills after resuming a window.
 - Fill visibility now tracks priority changes after partial fills and drops an old queue position when a canceled ID returns. This can change visibility counts for custom replays. If visible lots across reused IDs exceed the supported integer range, the diagnostic now returns a capacity error.
@@ -309,6 +313,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Python node cost series reuse the valuation through quiet heights. Depth survival samples read each queue directly into the output columns.
 
 - Python replay moves the verified seed, releases discarded event storage and computes marks without building full tables. Quality reports and order flow read fewer columns. Delay lookups, queue joins and simulator forks copy less data. Extending both histories while a parent is alive can cost more. Bootstrap grouping uses fewer temporary integers and skips redundant work for constant and single-change paths.
 - Study jackknives combine prefixes and suffixes in linear time. Reordered sums can change the last digits. Benchmarks select the two bootstrap endpoints directly. Node reports reuse intervals, forecasts score constant probabilities from counts, and sparse walk-forward resampling skips zero contributions.
