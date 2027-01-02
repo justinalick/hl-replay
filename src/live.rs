@@ -36,7 +36,7 @@
 //!   [node #136](https://github.com/hyperliquid-dex/node/issues/136)) is
 //!   compared on its `block_time` and `events`: the same copy is dropped,
 //!   a different one is a conflict, never merged;
-//! - a line cut off at the end of an hour file the node has moved on from
+//! - a line cut off at the end of a plain hour the node has moved on from
 //!   is dropped (its block then shows up as a gap if no copy follows);
 //! - a block whose block time is earlier than the latest block time read
 //!   (equal is fine) stops serving before it reaches the book; that time
@@ -948,8 +948,9 @@ impl Tail {
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        // A last line without a newline: whole if it parses, else cut off.
-        if head(&line).is_ok() {
+        // Only a plain writer can leave a cut-off record. A malformed
+        // compressed record is a fault even without a final newline.
+        if !self.growing || head(&line).is_ok() {
             self.line(line, trouble);
         } else {
             notes.push(Note::Truncated {
