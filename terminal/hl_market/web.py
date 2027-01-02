@@ -28,18 +28,17 @@ class Tape:
         self.cursor = 0
         self.lock = threading.Lock()
         with closing(open_db(path)) as db:
-            self.coins = [
-                r[0]
-                for r in db.execute("SELECT DISTINCT coin FROM events ORDER BY coin")
-            ]
+            self.coins = set(markets(db))
         if not self.coins:
             raise ValueError("start recording first")
 
     def data(self, coin, after):
-        if coin not in self.coins:
-            raise ValueError("unknown coin")
         with closing(open_db(self.path)) as db:
             with self.lock:
+                self.coins.update(markets(db))
+                if coin not in self.coins:
+                    raise ValueError("unknown coin")
+                coins = sorted(self.coins)
                 rows = read(db, self.cursor, limit=20000) if self.engine.rules else []
                 for e in rows:
                     self.alerts.extend(self.engine.step(e))
@@ -54,7 +53,11 @@ class Tape:
                 ).fetchone()
                 if row:
                     after = row[0] - 1
-            return {"events": read(db, after, coin=coin, limit=4000), "alerts": alerts}
+            return {
+                "events": read(db, after, coin=coin, limit=4000),
+                "alerts": alerts,
+                "coins": coins,
+            }
 
     def api(self, path, q):
         if path == "/analysis":
@@ -66,10 +69,29 @@ class Tape:
 
             return details(self, q)
         if path == "/meta":
-            return {"coins": self.coins, "mode": "live"}
+            with closing(open_db(self.path)) as db, self.lock:
+                self.coins.update(markets(db))
+                return {"coins": sorted(self.coins), "mode": "live"}
         if path == "/data":
             return self.data(q["coin"][0], int(q.get("after", ["0"])[0]))
         raise ValueError("unknown route")
+
+
+def markets(db):
+    # Seek to the next market using the (coin, seq) index. DISTINCT
+    # would walk the entire recording on each live poll.
+    return [
+        row[0]
+        for row in db.execute("""
+            WITH RECURSIVE names(coin) AS (
+                SELECT min(coin) FROM events
+                UNION ALL
+                SELECT (SELECT min(e.coin) FROM events e WHERE e.coin > names.coin)
+                FROM names WHERE coin IS NOT NULL
+            )
+            SELECT coin FROM names WHERE coin IS NOT NULL
+        """)
+    ]
 
 
 def server(tape, port):
