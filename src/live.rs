@@ -904,10 +904,14 @@ impl Tail {
                 std::mem::swap(&mut self.buf, &mut chunk);
                 continue;
             }
-            // End of what is there now.
-            self.caught_up = true;
+            // EOF on a single hour is not the live edge. During startup
+            // bypass the listing throttle until no later hour exists.
+            if !self.caught_up {
+                self.last_list = None;
+            }
             if self.growing {
                 let Some(next) = self.next_file(now)? else {
+                    self.caught_up = true;
                     self.read_state = ReadState::Drained;
                     return Ok(());
                 };
@@ -932,6 +936,7 @@ impl Tail {
                 if let Some(next) = self.next_file(Instant::now())? {
                     self.open(next)?;
                 } else {
+                    self.caught_up = true;
                     self.src = None;
                     return Ok(());
                 }
@@ -4671,6 +4676,39 @@ mod seek_tests {
         }
         assert_eq!(heights, [123_459, 123_460]);
         assert_eq!(live.health(), &Health::Serving { verified: 123_458 });
+    }
+
+    #[test]
+    fn startup_does_not_sample_historical_hours_as_live_latency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = tmp.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let record = |h| {
+            format!(r#"{{"block_time":"2027-01-01T09:59:59","block_number":{h},"events":[]}}"#)
+                + "\n"
+        };
+        for hour in 9..=11 {
+            std::fs::write(day.join(hour.to_string()), record(hour + 100)).unwrap();
+        }
+        let mut tail = Tail::new(Stream::Fills, tmp.path().to_owned());
+        tail.seek(109).unwrap();
+        let mut trouble = vec![];
+        // A recent listing must not hide an already published successor.
+        tail.last_list = Some(Instant::now());
+        for height in 109..=111 {
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            let got = tail.pop().unwrap();
+            assert_eq!(got.block, height);
+            assert!(!got.fresh, "old block {height} sampled as a live arrival");
+        }
+        // The first hour published after draining the archive is live.
+        std::fs::write(day.join("12"), record(112)).unwrap();
+        tail.last_list = None;
+        tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+            .unwrap();
+        assert!(tail.pop().unwrap().fresh);
+        assert!(trouble.is_empty());
     }
 
     #[test]
